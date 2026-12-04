@@ -1,0 +1,451 @@
+//! The address translation that makes the game server see the client.
+//!
+//! The proxy reaches the game server over a local connection, `local:port ->
+//! local:target_port`. Each packet of that connection has its source rewritten to
+//! the client's address, and each reply the server sends towards the client has
+//! its destination rewritten back, so the server's socket reports the client as
+//! its peer while the bytes still flow through the proxy.
+
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Flow {
+    addr: Ipv4Addr,
+    proxy_port: u16,
+    target_port: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    peer: Ipv4Addr,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Maps {
+    /// Keyed by the proxy's local address: yields the client to show the server.
+    by_local: HashMap<Flow, Entry>,
+    /// Keyed by the client's address: yields the proxy's local address.
+    by_client: HashMap<Flow, Entry>,
+}
+
+#[derive(Default)]
+pub struct NatTable {
+    maps: RwLock<Maps>,
+    next_generation: AtomicU64,
+}
+
+/// Identifies one registration, so that removing it cannot remove a newer
+/// connection that has since reused the same local port.
+#[derive(Debug)]
+pub struct Registration {
+    local: Flow,
+    client: Flow,
+    generation: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PortInUse;
+
+impl NatTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fails when another live connection already presents the same client
+    /// address and port to the same game port; the caller retries from another
+    /// local port.
+    pub fn register(
+        &self,
+        local: Ipv4Addr,
+        proxy_port: u16,
+        target_port: u16,
+        client: Ipv4Addr,
+    ) -> Result<Registration, PortInUse> {
+        let local_flow = Flow {
+            addr: local,
+            proxy_port,
+            target_port,
+        };
+        let client_flow = Flow {
+            addr: client,
+            proxy_port,
+            target_port,
+        };
+        let mut maps = self.maps.write().unwrap();
+        if maps.by_local.contains_key(&local_flow) || maps.by_client.contains_key(&client_flow) {
+            return Err(PortInUse);
+        }
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        maps.by_local.insert(
+            local_flow,
+            Entry {
+                peer: client,
+                generation,
+            },
+        );
+        maps.by_client.insert(
+            client_flow,
+            Entry {
+                peer: local,
+                generation,
+            },
+        );
+        Ok(Registration {
+            local: local_flow,
+            client: client_flow,
+            generation,
+        })
+    }
+
+    pub fn unregister(&self, registration: &Registration) {
+        let mut maps = self.maps.write().unwrap();
+        if maps
+            .by_local
+            .get(&registration.local)
+            .is_some_and(|e| e.generation == registration.generation)
+        {
+            maps.by_local.remove(&registration.local);
+        }
+        if maps
+            .by_client
+            .get(&registration.client)
+            .is_some_and(|e| e.generation == registration.generation)
+        {
+            maps.by_client.remove(&registration.client);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.maps.read().unwrap().by_local.len()
+    }
+
+    /// Rewrites `packet` in place if it belongs to a registered connection.
+    ///
+    /// A rewritten packet has valid checksums and must be delivered to the local
+    /// stack as an inbound packet.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn rewrite(&self, packet: &mut [u8]) -> Rewrite {
+        let Some(header) = Ipv4Tcp::parse(packet) else {
+            return Rewrite::Untouched;
+        };
+        let rewrite = {
+            let maps = self.maps.read().unwrap();
+            let outgoing = Flow {
+                addr: header.src,
+                proxy_port: header.src_port,
+                target_port: header.dst_port,
+            };
+            let returning = Flow {
+                addr: header.dst,
+                proxy_port: header.dst_port,
+                target_port: header.src_port,
+            };
+            if let Some(entry) = maps.by_local.get(&outgoing)
+                && header.dst == header.src
+            {
+                Rewrite::ToServer {
+                    local: header.src,
+                    client: entry.peer,
+                }
+            } else if let Some(entry) = maps.by_client.get(&returning)
+                && header.src == entry.peer
+            {
+                Rewrite::ToProxy { local: entry.peer }
+            } else {
+                Rewrite::Untouched
+            }
+        };
+        match rewrite {
+            Rewrite::ToServer { client, .. } => packet[12..16].copy_from_slice(&client.octets()),
+            Rewrite::ToProxy { local } => packet[16..20].copy_from_slice(&local.octets()),
+            Rewrite::Untouched => return rewrite,
+        }
+        write_checksums(packet, header.header_len);
+        rewrite
+    }
+}
+
+/// What [`NatTable::rewrite`] did to a packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rewrite {
+    Untouched,
+    /// The proxy's packet now carries the client as its source. `local` is the
+    /// address of this machine it is addressed to.
+    ToServer {
+        local: Ipv4Addr,
+        client: Ipv4Addr,
+    },
+    /// The server's reply to the client is now addressed to the proxy at `local`.
+    ToProxy {
+        local: Ipv4Addr,
+    },
+}
+
+struct Ipv4Tcp {
+    header_len: usize,
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    src_port: u16,
+    dst_port: u16,
+}
+
+impl Ipv4Tcp {
+    fn parse(packet: &[u8]) -> Option<Self> {
+        const TCP: u8 = 6;
+        if packet.len() < 20 || packet[0] >> 4 != 4 {
+            return None;
+        }
+        let header_len = usize::from(packet[0] & 0x0f) * 4;
+        if header_len < 20 || packet.len() < header_len + 20 || packet[9] != TCP {
+            return None;
+        }
+        // A fragment other than the first has no TCP header; leave all fragments alone.
+        let fragment = u16::from_be_bytes([packet[6], packet[7]]);
+        if fragment & 0x3fff != 0 {
+            return None;
+        }
+        let tcp = &packet[header_len..];
+        Some(Self {
+            header_len,
+            src: Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]),
+            dst: Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]),
+            src_port: u16::from_be_bytes([tcp[0], tcp[1]]),
+            dst_port: u16::from_be_bytes([tcp[2], tcp[3]]),
+        })
+    }
+}
+
+/// Recomputes both checksums from scratch. A packet captured on its way out may
+/// still be waiting for the network card to fill its checksums in, so there is
+/// no valid old value to adjust incrementally.
+fn write_checksums(packet: &mut [u8], header_len: usize) {
+    packet[10] = 0;
+    packet[11] = 0;
+    let ip_sum = fold(sum(&packet[..header_len], 0));
+    packet[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+
+    let tcp_len = packet.len() - header_len;
+    packet[header_len + 16] = 0;
+    packet[header_len + 17] = 0;
+    let mut acc = sum(&packet[12..20], 0);
+    acc += 6;
+    acc += tcp_len as u64;
+    let tcp_sum = fold(sum(&packet[header_len..], acc));
+    packet[header_len + 16..header_len + 18].copy_from_slice(&tcp_sum.to_be_bytes());
+}
+
+fn sum(data: &[u8], mut acc: u64) -> u64 {
+    let (pairs, remainder) = data.as_chunks::<2>();
+    for pair in pairs {
+        acc += u64::from(u16::from_be_bytes(*pair));
+    }
+    if let [last] = remainder {
+        acc += u64::from(*last) << 8;
+    }
+    acc
+}
+
+fn fold(mut acc: u64) -> u16 {
+    while acc >> 16 != 0 {
+        acc = (acc & 0xffff) + (acc >> 16);
+    }
+    !(acc as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 10);
+    const CLIENT: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 24);
+    const GAME_PORT: u16 = 443;
+    const PROXY_PORT: u16 = 50123;
+
+    fn packet(
+        src: Ipv4Addr,
+        src_port: u16,
+        dst: Ipv4Addr,
+        dst_port: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let total = 20 + 20 + payload.len();
+        let mut p = vec![0u8; total];
+        p[0] = 0x45;
+        p[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+        p[8] = 64;
+        p[9] = 6;
+        p[12..16].copy_from_slice(&src.octets());
+        p[16..20].copy_from_slice(&dst.octets());
+        p[20..22].copy_from_slice(&src_port.to_be_bytes());
+        p[22..24].copy_from_slice(&dst_port.to_be_bytes());
+        p[32] = 0x50;
+        p[33] = 0x18;
+        p[40..].copy_from_slice(payload);
+        p
+    }
+
+    /// A correct checksum makes the one's-complement sum of the covered bytes all ones.
+    fn checksums_valid(p: &[u8]) -> bool {
+        let ip_ok = fold(sum(&p[..20], 0)) == 0;
+        let mut acc = sum(&p[12..20], 0);
+        acc += 6 + (p.len() - 20) as u64;
+        let tcp_ok = fold(sum(&p[20..], acc)) == 0;
+        ip_ok && tcp_ok
+    }
+
+    fn table() -> (NatTable, Registration) {
+        let table = NatTable::new();
+        let reg = table
+            .register(LOCAL, PROXY_PORT, GAME_PORT, CLIENT)
+            .unwrap();
+        (table, reg)
+    }
+
+    #[test]
+    fn checksum_matches_a_known_header() {
+        // The worked example from RFC 1071 section 3.
+        let data = [0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
+        assert_eq!(fold(sum(&data, 0)), !0xddf2);
+    }
+
+    #[test]
+    fn packet_to_the_game_server_takes_the_client_as_its_source() {
+        let (table, _reg) = table();
+        for payload in [&b""[..], b"x", b"hello"] {
+            let mut p = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, payload);
+            assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
+            assert_eq!(p[12..16], CLIENT.octets());
+            assert_eq!(p[16..20], LOCAL.octets());
+            assert_eq!(&p[40..], payload);
+            assert!(checksums_valid(&p), "payload {payload:?}");
+        }
+    }
+
+    #[test]
+    fn reply_to_the_client_is_turned_back_to_the_proxy() {
+        let (table, _reg) = table();
+        let mut p = packet(LOCAL, GAME_PORT, CLIENT, PROXY_PORT, b"reply");
+        assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
+        assert_eq!(p[12..16], LOCAL.octets());
+        assert_eq!(p[16..20], LOCAL.octets());
+        assert!(checksums_valid(&p));
+    }
+
+    #[test]
+    fn unrelated_traffic_on_the_game_port_is_left_alone() {
+        let (table, _reg) = table();
+        let other_client = Ipv4Addr::new(8, 8, 8, 8);
+        let cases = [
+            // Another local program talking to the game server.
+            packet(LOCAL, 40000, LOCAL, GAME_PORT, b"a"),
+            // The server replying to a player who connected directly.
+            packet(LOCAL, GAME_PORT, other_client, PROXY_PORT, b"b"),
+            // The same client address on a port that is not registered.
+            packet(LOCAL, GAME_PORT, CLIENT, 40000, b"c"),
+            // A reply to the client that does not come from this host's address.
+            packet(
+                Ipv4Addr::new(10, 9, 9, 9),
+                GAME_PORT,
+                CLIENT,
+                PROXY_PORT,
+                b"d",
+            ),
+        ];
+        for original in cases {
+            let mut p = original.clone();
+            assert_eq!(table.rewrite(&mut p), Rewrite::Untouched);
+            assert_eq!(p, original);
+        }
+    }
+
+    #[test]
+    fn malformed_and_non_tcp_packets_are_left_alone() {
+        let (table, _reg) = table();
+        let good = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hello");
+
+        let mut udp = good.clone();
+        udp[9] = 17;
+        let mut fragment = good.clone();
+        fragment[6] = 0x20;
+        let mut ipv6 = good.clone();
+        ipv6[0] = 0x60;
+        let mut bad_header_len = good.clone();
+        bad_header_len[0] = 0x4f;
+
+        for mut p in [
+            udp,
+            fragment,
+            ipv6,
+            bad_header_len,
+            good[..30].to_vec(),
+            vec![],
+        ] {
+            let original = p.clone();
+            assert_eq!(table.rewrite(&mut p), Rewrite::Untouched);
+            assert_eq!(p, original);
+        }
+    }
+
+    #[test]
+    fn ip_options_are_skipped() {
+        let (table, _reg) = table();
+        let plain = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hi");
+        let mut p = Vec::new();
+        p.extend_from_slice(&plain[..20]);
+        p.extend_from_slice(&[1, 1, 1, 1]);
+        p.extend_from_slice(&plain[20..]);
+        p[0] = 0x46;
+        assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
+        assert_eq!(p[12..16], CLIENT.octets());
+        assert!(fold(sum(&p[..24], 0)) == 0);
+    }
+
+    #[test]
+    fn unregistering_stops_the_rewriting() {
+        let (table, reg) = table();
+        table.unregister(&reg);
+        assert_eq!(table.len(), 0);
+        let mut p = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hello");
+        assert_eq!(table.rewrite(&mut p), Rewrite::Untouched);
+    }
+
+    #[test]
+    fn a_stale_unregister_does_not_remove_the_port_s_new_owner() {
+        let (table, old) = table();
+        table.unregister(&old);
+        let newer = Ipv4Addr::new(1, 2, 3, 4);
+        let _new = table.register(LOCAL, PROXY_PORT, GAME_PORT, newer).unwrap();
+        table.unregister(&old);
+        let mut p = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hello");
+        assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
+        assert_eq!(p[12..16], newer.octets());
+    }
+
+    #[test]
+    fn a_clashing_registration_is_refused() {
+        let (table, _reg) = table();
+        assert_eq!(
+            table
+                .register(LOCAL, PROXY_PORT, GAME_PORT, Ipv4Addr::new(1, 2, 3, 4))
+                .unwrap_err(),
+            PortInUse
+        );
+        // A second local address presenting the same client and port.
+        assert_eq!(
+            table
+                .register(Ipv4Addr::new(10, 0, 0, 2), PROXY_PORT, GAME_PORT, CLIENT)
+                .unwrap_err(),
+            PortInUse
+        );
+        assert!(
+            table
+                .register(LOCAL, PROXY_PORT + 1, GAME_PORT, CLIENT)
+                .is_ok()
+        );
+    }
+}

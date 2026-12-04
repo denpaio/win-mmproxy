@@ -1,0 +1,283 @@
+mod cidr;
+mod config;
+#[cfg(windows)]
+mod divert;
+mod log;
+mod nat;
+mod platform;
+mod proxy;
+mod proxy_protocol;
+#[cfg(windows)]
+mod service;
+
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use tokio::net::TcpListener;
+
+use crate::config::Config;
+use crate::log::Language;
+use crate::nat::NatTable;
+use crate::proxy::Proxy;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+enum Command {
+    Run,
+    #[cfg(windows)]
+    Service,
+    #[cfg(windows)]
+    Install,
+    #[cfg(windows)]
+    Uninstall,
+    Version,
+    Help,
+}
+
+fn main() -> ExitCode {
+    platform::prepare_console();
+    log::set_language(platform::system_language());
+
+    let mut command = Command::Run;
+    let mut config_path = platform::program_dir().join(config::FILE_NAME);
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            #[cfg(windows)]
+            service::RUN_ARGUMENT => command = Command::Service,
+            #[cfg(windows)]
+            "install" => command = Command::Install,
+            #[cfg(windows)]
+            "uninstall" => command = Command::Uninstall,
+            "--version" | "-V" => command = Command::Version,
+            "--help" | "-h" | "help" | "/?" => command = Command::Help,
+            "--config" => match arguments.next() {
+                Some(path) => config_path = absolute(PathBuf::from(path)),
+                None => return usage_error(),
+            },
+            _ => return usage_error(),
+        }
+    }
+
+    let result = match command {
+        Command::Run => run_in_console(&config_path),
+        #[cfg(windows)]
+        Command::Service => {
+            let _ = log::log_to_file(&platform::program_dir().join("win-mmproxy.log"));
+            service::dispatch(config_path)
+        }
+        #[cfg(windows)]
+        Command::Install => {
+            // Fail here, in front of the user, rather than inside a service nobody is watching.
+            load_config(&config_path).and_then(|_| service::install(&config_path))
+        }
+        #[cfg(windows)]
+        Command::Uninstall => service::uninstall(),
+        Command::Version => {
+            println!("win-mmproxy {VERSION}");
+            Ok(())
+        }
+        Command::Help => {
+            println!("{}", help());
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            // Empty when the failure has already been shown.
+            if !message.is_empty() {
+                log::write_line(&message);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage_error() -> ExitCode {
+    eprintln!("{}", help());
+    ExitCode::from(2)
+}
+
+fn help() -> String {
+    text!(
+        "win-mmproxy {}\n\
+         A PROXY protocol gateway for Windows that preserves the real client IP\n\n\
+         Usage:\n  \
+         win-mmproxy                 run in this window\n  \
+         win-mmproxy install         install as a Windows service that starts with Windows\n  \
+         win-mmproxy uninstall       remove the service\n  \
+         win-mmproxy --version       print the version\n\n\
+         Options:\n  \
+         --config <file>             settings file (default: win-mmproxy.toml next to the program)",
+        "win-mmproxy {}\n\
+         讓 Windows 上的伺服器看到玩家真實 IP 的 PROXY protocol 閘道\n\n\
+         用法：\n  \
+         win-mmproxy                 在這個視窗中執行\n  \
+         win-mmproxy install         安裝成隨 Windows 開機啟動的服務\n  \
+         win-mmproxy uninstall       移除服務\n  \
+         win-mmproxy --version       顯示版本\n\n\
+         選項：\n  \
+         --config <檔案>             設定檔（預設是程式旁邊的 win-mmproxy.toml）",
+        VERSION
+    )
+}
+
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+/// Runs until Ctrl+C. A window opened by double-click closes with the process,
+/// so on failure the message is held on screen until Enter is pressed.
+fn run_in_console(config_path: &Path) -> Result<(), String> {
+    let result = load_config(config_path).and_then(|config| {
+        run(
+            config,
+            text!("Press Ctrl+C to stop.", "按 Ctrl+C 停止。"),
+            || {},
+            async {
+                let _ = tokio::signal::ctrl_c().await;
+            },
+        )
+    });
+    if let Err(message) = &result {
+        log::write_line(message);
+        println!(
+            "{}",
+            text!("Press Enter to close.", "按 Enter 鍵關閉視窗。")
+        );
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return Err(String::new());
+    }
+    result
+}
+
+/// Reads the settings file, writing a template in its place if there is none.
+pub fn load_config(path: &Path) -> Result<Config, String> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let template = match log::language() {
+                Language::English => config::TEMPLATE_EN,
+                Language::TraditionalChinese => config::TEMPLATE_ZH,
+            };
+            return Err(match std::fs::write(path, template) {
+                Ok(()) => text!(
+                    "No settings file was found, so one was created:\n  {}\nOpen it with Notepad, \
+                     fill in trusted_proxies and a [[forward]] block, then start this program again.",
+                    "找不到設定檔，已經建立一份：\n  {}\n請用記事本打開它，填好 trusted_proxies 與 [[forward]] 區塊，再重新啟動本程式。",
+                    path.display()
+                ),
+                Err(write_error) => text!(
+                    "No settings file was found at {}, and one could not be created: {}.",
+                    "在 {} 找不到設定檔，也無法建立：{}。",
+                    path.display(),
+                    write_error
+                ),
+            });
+        }
+        Err(error) => {
+            return Err(text!(
+                "Cannot read {}: {}.",
+                "無法讀取 {}：{}。",
+                path.display(),
+                error
+            ));
+        }
+    };
+    // Strip the byte order mark Notepad may add.
+    let config = config::parse(source.trim_start_matches('\u{feff}')).map_err(|error| {
+        // The language the file asks for is unknown until it parses, so the
+        // error is shown in the system's.
+        format!("{}\n  {}", error, path.display())
+    })?;
+    if let Some(language) = config.language {
+        log::set_language(language);
+    }
+    Ok(config)
+}
+
+/// Serves until `stop` completes. `how_to_stop` ends the line that announces
+/// the program is up; `ready` is called once it is.
+pub fn run(
+    config: Config,
+    how_to_stop: String,
+    ready: impl FnOnce(),
+    stop: impl Future<Output = ()>,
+) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        say!(
+            "win-mmproxy {} starting.",
+            "win-mmproxy {} 啟動中。",
+            VERSION
+        );
+
+        let mut listeners = Vec::new();
+        for forward in &config.forwards {
+            let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, forward.listen));
+            let listener = TcpListener::bind(address).await.map_err(|error| {
+                text!(
+                    "Cannot listen on port {}: {}. Is another program, or another copy of this \
+                     one, already using it?",
+                    "無法監聽 port {}：{}。是不是有其他程式、或本程式的另一份已經佔用它？",
+                    forward.listen,
+                    error
+                )
+            })?;
+            listeners.push((listener, forward.listen, forward.target));
+        }
+
+        let nat = Arc::new(NatTable::new());
+        start_translation(&config, &nat)?;
+
+        let proxy = Proxy::new(config, nat);
+        for (listener, listen, target) in listeners {
+            say!(
+                "Listening on port {}, forwarding to port {}.",
+                "監聽 port {}，轉送到 port {}。",
+                listen,
+                target
+            );
+            tokio::spawn(Arc::clone(&proxy).serve(listener, target));
+        }
+        say!(
+            "Running. Accepting PROXY protocol connections from {} trusted source(s). {}",
+            "執行中。接受來自 {} 個信任來源的 PROXY protocol 連線。{}",
+            proxy.config().trusted_proxies.len(),
+            how_to_stop
+        );
+        ready();
+
+        stop.await;
+        say!("Stopping.", "正在停止。");
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn start_translation(config: &Config, nat: &Arc<NatTable>) -> Result<(), String> {
+    let mut target_ports: Vec<u16> = config.forwards.iter().map(|f| f.target).collect();
+    target_ports.sort_unstable();
+    target_ports.dedup();
+    divert::start(&platform::program_dir(), &target_ports, Arc::clone(nat))
+        .map_err(|e| e.to_string())
+}
+
+/// Only Windows has WinDivert. Elsewhere the relay still works, which is what
+/// the tests exercise, but the server sees this machine as the peer.
+#[cfg(not(windows))]
+fn start_translation(_config: &Config, _nat: &Arc<NatTable>) -> Result<(), String> {
+    say!(
+        "Not running on Windows: connections are relayed, but the server will not see the \
+         players' addresses.",
+        "目前不是在 Windows 上執行：連線會照常轉送，但伺服器看不到玩家的位址。"
+    );
+    Ok(())
+}

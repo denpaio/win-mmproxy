@@ -1,5 +1,5 @@
 //! Accepts connections from the proxies, reads the PROXY protocol header and
-//! relays the rest to the game server over a connection the NAT table rewrites.
+//! relays the rest to the server over a connection the NAT table rewrites.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -32,22 +32,22 @@ static TOO_MANY: Limiter = Limiter::new();
 static UNREACHABLE: Limiter = Limiter::new();
 static IPV6_FAILED: Limiter = Limiter::new();
 
-/// After a failed IPv6 connection to a game server, how long IPv6 players get
+/// After a failed IPv6 connection to a server, how long IPv6 clients get
 /// a stand-in before IPv6 is tried again: a server that does not answer costs
-/// each attempt [`CONNECT_TIMEOUT`], which one player a minute can bear.
+/// each attempt [`CONNECT_TIMEOUT`], which one client a minute can bear.
 const IPV6_SUSPENSION: Duration = Duration::from_secs(60);
 
 pub struct Proxy {
     config: Config,
     nat: Arc<NatTable>,
-    /// Set by a failed IPv6 connection to a game server: until then IPv6
-    /// players get a stand-in.
+    /// Set by a failed IPv6 connection to a server: until then IPv6
+    /// clients get a stand-in.
     ipv6_resumes: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
-/// The player a connection is for, as the game server is to see them.
+/// The client a connection is for, as the server is to see it.
 #[derive(Clone, Copy)]
-struct Player {
+struct Client {
     shown: IpAddr,
     /// The IPv6 address `shown` stands in for, when it is a stand-in.
     stand_in_for: Option<Ipv6Addr>,
@@ -68,7 +68,7 @@ impl Proxy {
 
     /// Serves one `[[forward]]` block on every socket listening for it.
     pub async fn serve(self: Arc<Self>, listeners: Vec<TcpListener>, forward: Forward) {
-        // One per game port: each server has an accept queue of its own.
+        // One per target port: each server has an accept queue of its own.
         let pacer = Arc::new(Pacer::new(self.config.connections_per_second));
         for listener in listeners {
             tokio::spawn(Arc::clone(&self).accept(listener, forward, Arc::clone(&pacer)));
@@ -142,9 +142,9 @@ impl Proxy {
         {
             say_limited!(
                 NO_HEADER,
-                "Closed a connection from {}: the header names {} as the player, which no game \
+                "Closed a connection from {}: the header names {} as the client, which no \
                  server could receive packets from.",
-                "已關閉來自 {} 的連線：標頭把 {} 當成玩家位址，遊戲伺服器不可能收到這種來源的封包。",
+                "已關閉來自 {} 的連線：標頭把 {} 當成用戶端位址，伺服器不可能收到這種來源的封包。",
                 peer_ip,
                 named
             );
@@ -164,31 +164,31 @@ impl Proxy {
         }
 
         let mut plan = source.map(|named| self.present(named, forward));
-        let (mut outbound, registration, player) = loop {
-            let player = plan.map(|(player, _)| player);
+        let (mut outbound, registration, client) = loop {
+            let client = plan.map(|(client, _)| client);
             let local = plan
                 .and_then(|(_, local)| local)
                 .or_else(|| arrival_address(&inbound));
             let Some(local) = local else {
                 say_limited!(
                     UNREACHABLE,
-                    "Cannot relay: this machine has no IPv4 address to reach the game server from.",
-                    "無法轉送：這台主機沒有可用來連遊戲伺服器的 IPv4 位址。"
+                    "Cannot relay: this machine has no IPv4 address to reach the server from.",
+                    "無法轉送：這台主機沒有可用來連伺服器的 IPv4 位址。"
                 );
                 return;
             };
             // A client that is this machine itself needs no translation.
-            let shown = player.map(|p| p.shown).filter(|shown| *shown != local.ip());
+            let shown = client.map(|p| p.shown).filter(|shown| *shown != local.ip());
             let mut target = local;
             target.set_port(forward.target);
             let error = match self.connect(target, shown).await {
-                Ok((outbound, registration)) => break (outbound, registration, player),
+                Ok((outbound, registration)) => break (outbound, registration, client),
                 Err(error) => error,
             };
-            match player {
-                // The player is not turned away for it: they get the stand-in
-                // an IPv6 player has without the setting.
-                Some(Player {
+            match client {
+                // The client is not turned away for it: it gets the stand-in
+                // an IPv6 client has without the setting.
+                Some(Client {
                     shown: IpAddr::V6(v6),
                     ..
                 }) => {
@@ -196,11 +196,11 @@ impl Proxy {
                         Some(std::time::Instant::now() + IPV6_SUSPENSION);
                     say_limited!(
                         IPV6_FAILED,
-                        "Cannot reach the game server over IPv6 at {}: {}. For the next {} \
-                         seconds IPv6 players are shown under a stand-in IPv4 address. If the \
-                         game server does not accept IPv6 connections on this port, remove \
+                        "Cannot reach the server over IPv6 at {}: {}. For the next {} \
+                         seconds IPv6 clients are shown under a stand-in IPv4 address. If the \
+                         server does not accept IPv6 connections on this port, remove \
                          \"ipv6_support = true\" from this [[forward]] block.",
-                        "無法用 IPv6 連上遊戲伺服器 {}：{}。接下來 {} 秒，IPv6 玩家改用替代的 IPv4 位址顯示。如果遊戲伺服器在這個 port 不接受 IPv6 連線，請拿掉這個 [[forward]] 區塊的 \"ipv6_support = true\"。",
+                        "無法用 IPv6 連上伺服器 {}：{}。接下來 {} 秒，IPv6 用戶端改用替代的 IPv4 位址顯示。如果伺服器在這個 port 不接受 IPv6 連線，請拿掉這個 [[forward]] 區塊的 \"ipv6_support = true\"。",
                         target,
                         error,
                         IPV6_SUSPENSION.as_secs()
@@ -210,9 +210,9 @@ impl Proxy {
                 _ => {
                     say_limited!(
                         UNREACHABLE,
-                        "Cannot reach the game server at {}: {}. Is it running and listening on \
+                        "Cannot reach the server at {}: {}. Is it running and listening on \
                          this address?",
-                        "連不上遊戲伺服器 {}：{}。它有在執行、而且有監聽這個位址嗎？",
+                        "連不上伺服器 {}：{}。它有在執行、而且有監聽這個位址嗎？",
                         target,
                         error
                     );
@@ -222,24 +222,26 @@ impl Proxy {
         };
 
         if self.config.log_connections {
-            match player {
-                Some(Player {
+            match client {
+                Some(Client {
                     shown,
                     stand_in_for: Some(v6),
                 }) => say!(
-                    "Player {} (shown to the game server as {}) -> port {}, via {}",
-                    "玩家 {}（對遊戲伺服器顯示為 {}）-> port {}，經由 {}",
+                    "{} connected via {} to port {}, forwarded to port {} as {}",
+                    "{} 經由 {} 連到 port {}，轉送到 port {}，顯示為 {}",
                     v6,
-                    shown,
+                    peer_ip,
+                    forward.listen,
                     forward.target,
-                    peer_ip
+                    shown
                 ),
-                Some(Player { shown, .. }) => say!(
-                    "Player {} -> port {}, via {}",
-                    "玩家 {} -> port {}，經由 {}",
+                Some(Client { shown, .. }) => say!(
+                    "{} connected via {} to port {}, forwarded to port {}",
+                    "{} 經由 {} 連到 port {}，轉送到 port {}",
                     shown,
-                    forward.target,
-                    peer_ip
+                    peer_ip,
+                    forward.listen,
+                    forward.target
                 ),
                 None => {}
             }
@@ -259,16 +261,16 @@ impl Proxy {
         }
     }
 
-    /// How the game server is to see the player the header names, and the
+    /// How the server is to see the client the header names, and the
     /// address of this machine to reach the server on, when one is called for.
-    fn present(&self, named: IpAddr, forward: Forward) -> (Player, Option<SocketAddr>) {
+    fn present(&self, named: IpAddr, forward: Forward) -> (Client, Option<SocketAddr>) {
         let v6 = match named {
             IpAddr::V4(_) => {
-                let player = Player {
+                let client = Client {
                     shown: named,
                     stand_in_for: None,
                 };
-                return (player, reply_source(named));
+                return (client, reply_source(named));
             }
             IpAddr::V6(v6) => v6,
         };
@@ -279,33 +281,33 @@ impl Proxy {
             .is_some_and(|resumes| std::time::Instant::now() < resumes);
         if forward.ipv6_support && !suspended {
             if let Some(local) = reply_source(named) {
-                let player = Player {
+                let client = Client {
                     shown: named,
                     stand_in_for: None,
                 };
-                return (player, Some(local));
+                return (client, Some(local));
             }
             say_limited!(
                 NO_IPV6_ROUTE,
-                "This machine has no IPv6 route to {}, so the game server's answers could not \
-                 leave; the player is shown under a stand-in IPv4 address instead.",
-                "這台主機沒有通往 {} 的 IPv6 路由，遊戲伺服器的回覆送不出去；改用替代的 IPv4 位址顯示這位玩家。",
+                "This machine has no IPv6 route to {}, so the server's answers could not \
+                 leave; the client is shown under a stand-in IPv4 address instead.",
+                "這台主機沒有通往 {} 的 IPv6 路由，伺服器的回覆送不出去；改用替代的 IPv4 位址顯示這個用戶端。",
                 v6
             );
         }
         self.stand_in(v6)
     }
 
-    fn stand_in(&self, v6: Ipv6Addr) -> (Player, Option<SocketAddr>) {
+    fn stand_in(&self, v6: Ipv6Addr) -> (Client, Option<SocketAddr>) {
         let shown = IpAddr::V4(map_ipv6(v6, self.config.ipv6_fallback));
-        let player = Player {
+        let client = Client {
             shown,
             stand_in_for: Some(v6),
         };
-        (player, reply_source(shown))
+        (client, reply_source(shown))
     }
 
-    /// Connects to the game server at `target`, an address of this machine,
+    /// Connects to the server at `target`, an address of this machine,
     /// from that same address, presenting `client` as the peer.
     async fn connect(
         &self,
@@ -359,7 +361,7 @@ impl Proxy {
     }
 }
 
-/// Spaces out new connections to the game server.
+/// Spaces out new connections to the server.
 ///
 /// The connection to the server is local, so its handshake takes no time and a
 /// few hundred can complete within milliseconds, faster than a server takes
@@ -376,7 +378,7 @@ impl Pacer {
     /// How many connections may go at once after an idle spell.
     const BURST: u32 = 16;
     /// A connection whose turn is further off than this is refused instead of
-    /// queued: by then a player has given up, and a queue without an end
+    /// queued: by then a client has given up, and a queue without an end
     /// would hold every waiting connection's memory for as long as a flood lasts.
     const MAX_WAIT: Duration = Duration::from_secs(10);
 
@@ -454,7 +456,7 @@ fn arrival_address(inbound: &TcpStream) -> Option<SocketAddr> {
 /// The address of this machine that packets to `client` leave from, of the
 /// same family as `client`.
 ///
-/// The game server answers the client from the address it was reached on, and
+/// The server answers the client from the address it was reached on, and
 /// Windows routes by source address: an answer from an interface with no route
 /// to the client is discarded before it can be intercepted. Reaching the
 /// server on this address is what guarantees its answers get out.
@@ -505,7 +507,7 @@ mod tests {
     use super::*;
     use crate::config;
 
-    /// A game server that reports each connection's first bytes, echoing them back.
+    /// A server that reports each connection's first bytes, echoing them back.
     async fn echo_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -664,7 +666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn untrusted_peer_is_dropped_before_reaching_the_game_server() {
+    async fn untrusted_peer_is_dropped_before_reaching_the_server() {
         let (target_port, mut seen) = echo_server().await;
         let (addr, nat) = start("203.0.113.1", target_port).await;
 

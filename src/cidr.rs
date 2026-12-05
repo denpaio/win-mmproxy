@@ -111,7 +111,7 @@ impl FromStr for Cidr4 {
 
 /// Maps an IPv6 client into `pool`, the same address every time for the same /64.
 ///
-/// A game server that only listens on IPv4 cannot be shown an IPv6 peer, so the
+/// A server that only listens on IPv4 cannot be shown an IPv6 peer, so the
 /// client is given a stand-in address. Hashing the /64 rather than the full
 /// address keeps one household on one stand-in while its privacy addresses rotate.
 pub fn map_ipv6(client: Ipv6Addr, pool: Cidr4) -> Ipv4Addr {

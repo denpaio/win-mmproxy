@@ -264,7 +264,7 @@ fn run(diverter: Diverter, nat: &NatTable) {
             }
             // The proxy's packet travelled the loopback path. Presented as
             // arriving on the network card instead, it is to Windows an ordinary
-            // connection from the internet, the case game servers and firewall
+            // connection from the internet, the case servers and firewall
             // rules are set up for.
             Rewrite::ToServer { local, client } => {
                 let interface = *interfaces
@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_names_every_game_port_in_both_directions() {
+    fn filter_names_every_target_port_in_both_directions() {
         assert_eq!(
             filter(&[443, 6900], false),
             "outbound and ip and tcp and (tcp.DstPort == 443 or tcp.SrcPort == 443 or \

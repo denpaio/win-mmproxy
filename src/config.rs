@@ -13,21 +13,21 @@ pub const TEMPLATE_EN: &str = include_str!("templates/win-mmproxy.en.toml");
 pub const TEMPLATE_ZH: &str = include_str!("templates/win-mmproxy.zh-TW.toml");
 
 /// Carrier-grade NAT space: no client reaches a server from it over the
-/// internet, so a stand-in taken from it cannot be mistaken for a real player.
+/// internet, so a stand-in taken from it cannot be mistaken for a real client.
 const DEFAULT_IPV6_FALLBACK: &str = "100.64.0.0/10";
 /// Measured against a server with the default accept queue of 200 on Windows
 /// Server 2019 and 2025 with Windows Firewall on: at this rate a burst of 1,000
-/// simultaneous players is handed over without a single dropped SYN.
+/// simultaneous clients is handed over without a single dropped SYN.
 const DEFAULT_CONNECTIONS_PER_SECOND: u32 = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Forward {
     /// The port this program listens on.
     pub listen: u16,
-    /// The game server's port.
+    /// The server's port.
     pub target: u16,
-    /// Whether the game server accepts IPv6 connections on that port, so an
-    /// IPv6 player can be shown under their own address.
+    /// Whether the server accepts IPv6 connections on that port, so an
+    /// IPv6 client can be shown under its own address.
     pub ipv6_support: bool,
 }
 
@@ -39,7 +39,7 @@ pub struct Config {
     pub ipv6_fallback: Cidr4,
     pub header_timeout: Duration,
     pub log_connections: bool,
-    /// The most new connections handed to the game server each second.
+    /// The most new connections handed to the server each second.
     pub connections_per_second: u32,
     pub forwards: Vec<Forward>,
 }
@@ -122,8 +122,8 @@ impl fmt::Display for ConfigError {
             ),
             Self::NoTrustedProxies => text!(
                 "trusted_proxies is empty. List the addresses of the proxies that connect to this \
-                 machine; without it anyone could forge a player's address.",
-                "trusted_proxies 是空的。請填入會連到這台主機的代理伺服器位址；不填的話任何人都能偽造玩家的位址。"
+                 machine; without it anyone could forge a client's address.",
+                "trusted_proxies 是空的。請填入會連到這台主機的代理伺服器位址；不填的話任何人都能偽造用戶端的位址。"
             ),
             Self::TrustedProxy(value) => text!(
                 "trusted_proxies contains \"{}\", which is not an address or a network such as \
@@ -146,8 +146,8 @@ impl fmt::Display for ConfigError {
             ),
             Self::NoForward => text!(
                 "There is no [[forward]] block. Add one with two lines: \"listen = 8443\", the \
-                 port this program listens on, and \"target = 443\", the game server's port.",
-                "沒有任何 [[forward]] 區塊。請加上一個，裡面寫兩行：\"listen = 8443\" 是本程式監聽的 port，\"target = 443\" 是遊戲伺服器的 port。"
+                 port this program listens on, and \"target = 443\", the server's port.",
+                "沒有任何 [[forward]] 區塊。請加上一個，裡面寫兩行：\"listen = 8443\" 是本程式監聽的 port，\"target = 443\" 是伺服器的 port。"
             ),
             Self::ForwardIncomplete => text!(
                 "A [[forward]] block needs both \"listen\" and \"target\".",
@@ -159,9 +159,9 @@ impl fmt::Display for ConfigError {
                 value
             ),
             Self::SamePort(port) => text!(
-                "A [[forward]] block has {} as both listen and target. This program and the game \
+                "A [[forward]] block has {} as both listen and target. This program and the \
                  server cannot listen on the same port.",
-                "有一個 [[forward]] 區塊的 listen 與 target 都是 {}。本程式與遊戲伺服器不能監聽同一個 port。",
+                "有一個 [[forward]] 區塊的 listen 與 target 都是 {}。本程式與伺服器不能監聽同一個 port。",
                 port
             ),
             Self::DuplicateListen(port) => text!(

@@ -114,7 +114,7 @@ fn help() -> String {
          Options:\n  \
          --config <file>             settings file (default: win-mmproxy.toml next to the program)",
         "win-mmproxy {}\n\
-         讓 Windows 上的伺服器看到玩家真實 IP 的 PROXY protocol 閘道\n\n\
+         讓 Windows 上的伺服器看到用戶端真實 IP 的 PROXY protocol 閘道\n\n\
          用法：\n  \
          win-mmproxy                 在這個視窗中執行\n  \
          win-mmproxy install         安裝成隨 Windows 開機啟動的服務\n  \
@@ -261,8 +261,8 @@ pub fn run(
         for (sockets, forward) in listeners {
             if forward.ipv6_support {
                 say!(
-                    "Listening on port {}, forwarding to port {}; IPv6 players keep their own address.",
-                    "監聽 port {}，轉送到 port {}；IPv6 玩家以自己的位址顯示。",
+                    "Listening on port {}, forwarding to port {}; IPv6 clients keep their own address.",
+                    "監聽 port {}，轉送到 port {}；IPv6 用戶端以自己的位址顯示。",
                     forward.listen,
                     forward.target
                 );
@@ -291,7 +291,7 @@ pub fn run(
 }
 
 /// How many connections may wait to be accepted. The default of 128 is fewer
-/// than the players a proxy reconnects at once after an interruption; those
+/// than the clients a proxy reconnects at once after an interruption; those
 /// beyond it are dropped and retried seconds later. Twice the largest burst
 /// tested.
 const ACCEPT_BACKLOG: i32 = 4096;
@@ -339,8 +339,8 @@ fn start_translation(config: &Config, nat: &Arc<NatTable>) -> Result<(), String>
 fn start_translation(_config: &Config, _nat: &Arc<NatTable>) -> Result<(), String> {
     say!(
         "Not running on Windows: connections are relayed, but the server will not see the \
-         players' addresses.",
-        "目前不是在 Windows 上執行：連線會照常轉送，但伺服器看不到玩家的位址。"
+         clients' addresses.",
+        "目前不是在 Windows 上執行：連線會照常轉送，但伺服器看不到用戶端的位址。"
     );
     Ok(())
 }

@@ -1,6 +1,6 @@
-//! The address translation that makes the game server see the client.
+//! The address translation that makes the server see the client.
 //!
-//! The proxy reaches the game server over a local connection, `local:port ->
+//! The proxy reaches the server over a local connection, `local:port ->
 //! local:target_port`. Each packet of that connection has its source rewritten to
 //! the client's address, and each reply the server sends towards the client has
 //! its destination rewritten back, so the server's socket reports the client as
@@ -56,7 +56,7 @@ impl NatTable {
     }
 
     /// Fails when another live connection already presents the same client
-    /// address and port to the same game port; the caller retries from another
+    /// address and port to the same target port; the caller retries from another
     /// local port. `local` and `client` are of the same family: a packet's two
     /// addresses always are.
     pub fn register(
@@ -320,7 +320,7 @@ mod tests {
     const CLIENT: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 24);
     const LOCAL6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xa, 0, 0, 0, 0, 0x10);
     const CLIENT6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xbbbb, 1, 0, 0, 0, 5);
-    const GAME_PORT: u16 = 443;
+    const TARGET_PORT: u16 = 443;
     const PROXY_PORT: u16 = 50123;
 
     fn packet(
@@ -385,7 +385,7 @@ mod tests {
     fn table() -> (NatTable, Registration) {
         let table = NatTable::new();
         let reg = table
-            .register(LOCAL.into(), PROXY_PORT, GAME_PORT, CLIENT.into())
+            .register(LOCAL.into(), PROXY_PORT, TARGET_PORT, CLIENT.into())
             .unwrap();
         (table, reg)
     }
@@ -393,16 +393,16 @@ mod tests {
     fn table6() -> NatTable {
         let table = NatTable::new();
         table
-            .register(LOCAL6.into(), PROXY_PORT, GAME_PORT, CLIENT6.into())
+            .register(LOCAL6.into(), PROXY_PORT, TARGET_PORT, CLIENT6.into())
             .unwrap();
         table
     }
 
     #[test]
-    fn ipv6_packet_to_the_game_server_takes_the_client_as_its_source() {
+    fn ipv6_packet_to_the_server_takes_the_client_as_its_source() {
         let table = table6();
         for payload in [&b""[..], b"x", b"hello"] {
-            let mut p = packet6(LOCAL6, PROXY_PORT, LOCAL6, GAME_PORT, payload);
+            let mut p = packet6(LOCAL6, PROXY_PORT, LOCAL6, TARGET_PORT, payload);
             assert_eq!(
                 table.rewrite(&mut p),
                 Rewrite::ToServer {
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn ipv6_reply_to_the_client_is_turned_back_to_the_proxy() {
         let table = table6();
-        let mut p = packet6(LOCAL6, GAME_PORT, CLIENT6, PROXY_PORT, b"reply");
+        let mut p = packet6(LOCAL6, TARGET_PORT, CLIENT6, PROXY_PORT, b"reply");
         assert_eq!(
             table.rewrite(&mut p),
             Rewrite::ToProxy {
@@ -435,10 +435,10 @@ mod tests {
     #[test]
     fn ipv6_packets_that_are_not_plain_tcp_are_left_alone() {
         let table = table6();
-        let good = packet6(LOCAL6, PROXY_PORT, LOCAL6, GAME_PORT, b"hello");
+        let good = packet6(LOCAL6, PROXY_PORT, LOCAL6, TARGET_PORT, b"hello");
         let mut extension_header = good.clone();
         extension_header[6] = 44;
-        let other_port = packet6(LOCAL6, 40000, LOCAL6, GAME_PORT, b"a");
+        let other_port = packet6(LOCAL6, 40000, LOCAL6, TARGET_PORT, b"a");
         for mut p in [extension_header, other_port, good[..50].to_vec()] {
             let original = p.clone();
             assert_eq!(table.rewrite(&mut p), Rewrite::Untouched);
@@ -454,10 +454,10 @@ mod tests {
     }
 
     #[test]
-    fn packet_to_the_game_server_takes_the_client_as_its_source() {
+    fn packet_to_the_server_takes_the_client_as_its_source() {
         let (table, _reg) = table();
         for payload in [&b""[..], b"x", b"hello"] {
-            let mut p = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, payload);
+            let mut p = packet(LOCAL, PROXY_PORT, LOCAL, TARGET_PORT, payload);
             assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
             assert_eq!(p[12..16], CLIENT.octets());
             assert_eq!(p[16..20], LOCAL.octets());
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn reply_to_the_client_is_turned_back_to_the_proxy() {
         let (table, _reg) = table();
-        let mut p = packet(LOCAL, GAME_PORT, CLIENT, PROXY_PORT, b"reply");
+        let mut p = packet(LOCAL, TARGET_PORT, CLIENT, PROXY_PORT, b"reply");
         assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
         assert_eq!(p[12..16], LOCAL.octets());
         assert_eq!(p[16..20], LOCAL.octets());
@@ -477,20 +477,20 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_traffic_on_the_game_port_is_left_alone() {
+    fn unrelated_traffic_on_the_target_port_is_left_alone() {
         let (table, _reg) = table();
         let other_client = Ipv4Addr::new(8, 8, 8, 8);
         let cases = [
-            // Another local program talking to the game server.
-            packet(LOCAL, 40000, LOCAL, GAME_PORT, b"a"),
-            // The server replying to a player who connected directly.
-            packet(LOCAL, GAME_PORT, other_client, PROXY_PORT, b"b"),
+            // Another local program talking to the server.
+            packet(LOCAL, 40000, LOCAL, TARGET_PORT, b"a"),
+            // The server replying to a client who connected directly.
+            packet(LOCAL, TARGET_PORT, other_client, PROXY_PORT, b"b"),
             // The same client address on a port that is not registered.
-            packet(LOCAL, GAME_PORT, CLIENT, 40000, b"c"),
+            packet(LOCAL, TARGET_PORT, CLIENT, 40000, b"c"),
             // A reply to the client that does not come from this host's address.
             packet(
                 Ipv4Addr::new(10, 9, 9, 9),
-                GAME_PORT,
+                TARGET_PORT,
                 CLIENT,
                 PROXY_PORT,
                 b"d",
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn malformed_and_non_tcp_packets_are_left_alone() {
         let (table, _reg) = table();
-        let good = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hello");
+        let good = packet(LOCAL, PROXY_PORT, LOCAL, TARGET_PORT, b"hello");
 
         let mut udp = good.clone();
         udp[9] = 17;
@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn ip_options_are_skipped() {
         let (table, _reg) = table();
-        let plain = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hi");
+        let plain = packet(LOCAL, PROXY_PORT, LOCAL, TARGET_PORT, b"hi");
         let mut p = Vec::new();
         p.extend_from_slice(&plain[..20]);
         p.extend_from_slice(&[1, 1, 1, 1]);
@@ -550,7 +550,7 @@ mod tests {
         let (table, reg) = table();
         table.unregister(&reg);
         assert_eq!(table.len(), 0);
-        let mut p = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hello");
+        let mut p = packet(LOCAL, PROXY_PORT, LOCAL, TARGET_PORT, b"hello");
         assert_eq!(table.rewrite(&mut p), Rewrite::Untouched);
     }
 
@@ -560,10 +560,10 @@ mod tests {
         table.unregister(&old);
         let newer = Ipv4Addr::new(1, 2, 3, 4);
         let _new = table
-            .register(LOCAL.into(), PROXY_PORT, GAME_PORT, newer.into())
+            .register(LOCAL.into(), PROXY_PORT, TARGET_PORT, newer.into())
             .unwrap();
         table.unregister(&old);
-        let mut p = packet(LOCAL, PROXY_PORT, LOCAL, GAME_PORT, b"hello");
+        let mut p = packet(LOCAL, PROXY_PORT, LOCAL, TARGET_PORT, b"hello");
         assert_ne!(table.rewrite(&mut p), Rewrite::Untouched);
         assert_eq!(p[12..16], newer.octets());
     }
@@ -576,7 +576,7 @@ mod tests {
                 .register(
                     LOCAL.into(),
                     PROXY_PORT,
-                    GAME_PORT,
+                    TARGET_PORT,
                     Ipv4Addr::new(1, 2, 3, 4).into()
                 )
                 .unwrap_err(),
@@ -588,7 +588,7 @@ mod tests {
                 .register(
                     Ipv4Addr::new(10, 0, 0, 2).into(),
                     PROXY_PORT,
-                    GAME_PORT,
+                    TARGET_PORT,
                     CLIENT.into()
                 )
                 .unwrap_err(),
@@ -596,7 +596,7 @@ mod tests {
         );
         assert!(
             table
-                .register(LOCAL.into(), PROXY_PORT + 1, GAME_PORT, CLIENT.into())
+                .register(LOCAL.into(), PROXY_PORT + 1, TARGET_PORT, CLIENT.into())
                 .is_ok()
         );
     }

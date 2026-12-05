@@ -5,7 +5,7 @@
 trusted_proxies = []
 
 # language = "auto"               # "auto"、"en" 或 "zh-TW"
-# ipv6_fallback = "100.64.0.0/10" # IPv6 用戶端會顯示成這個 IPv4 網段裡的位址
+# ipv6_fallback = "100.64.0.0/10" # 沒有啟用 IPv6 支援時，IPv6 用戶端使用的 fallback 位址範圍
 # log_connections = true          # 每條連線寫一行記錄
 # header_timeout_seconds = 5      # 等待 PROXY protocol 標頭的秒數
 # connections_per_second = 250    # 伺服器接受連線較慢時請調低

@@ -112,8 +112,8 @@ impl FromStr for Cidr4 {
 /// Maps an IPv6 client into `pool`, the same address every time for the same /64.
 ///
 /// A server that only listens on IPv4 cannot be shown an IPv6 peer, so the
-/// client is given a stand-in address. Hashing the /64 rather than the full
-/// address keeps one household on one stand-in while its privacy addresses rotate.
+/// client is given a fallback address. Hashing the /64 rather than the full
+/// address keeps one household on one fallback address while its privacy addresses rotate.
 pub fn map_ipv6(client: Ipv6Addr, pool: Cidr4) -> Ipv4Addr {
     let subnet = (u128::from(client) >> 64) as u64;
     let host_bits = 32 - u32::from(pool.prefix);
@@ -192,7 +192,7 @@ mod tests {
         let a = map_ipv6("2001:db8:aaaa:1::1".parse().unwrap(), pool);
         let b = map_ipv6("2001:db8:aaaa:1:dead:beef:0:9".parse().unwrap(), pool);
         let c = map_ipv6("2001:db8:aaaa:2::1".parse().unwrap(), pool);
-        assert_eq!(a, b, "same /64 maps to the same stand-in");
+        assert_eq!(a, b, "same /64 maps to the same fallback address");
         assert_ne!(a, c, "neighbouring /64s map apart");
         for addr in [a, c] {
             assert!(pool.contains(addr));

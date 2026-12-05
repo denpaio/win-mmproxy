@@ -13,7 +13,7 @@ pub const TEMPLATE_EN: &str = include_str!("templates/win-mmproxy.en.toml");
 pub const TEMPLATE_ZH: &str = include_str!("templates/win-mmproxy.zh-TW.toml");
 
 /// Carrier-grade NAT space: no client reaches a server from it over the
-/// internet, so a stand-in taken from it cannot be mistaken for a real client.
+/// internet, so a fallback address taken from it cannot be mistaken for a real client.
 const DEFAULT_IPV6_FALLBACK: &str = "100.64.0.0/10";
 /// Measured against a server with the default accept queue of 200 on Windows
 /// Server 2019 and 2025 with Windows Firewall on: at this rate a burst of 1,000

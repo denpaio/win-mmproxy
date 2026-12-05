@@ -57,7 +57,7 @@ While it runs, the window shows what is happening. Addresses here are examples:
 [2026-12-05 02:14:24] Listening on port 8443, forwarding to port 443.
 [2026-12-05 02:14:24] Running. Accepting PROXY protocol connections from 1 trusted source(s). Press Ctrl+C to stop.
 [2026-12-05 02:14:31] 198.51.100.24 connected via 203.0.113.10 to port 8443, forwarded to port 443
-[2026-12-05 02:14:38] 2001:db8:aaaa:1::5 connected via 203.0.113.10 to port 8443, forwarded to port 443 as 100.116.6.34
+[2026-12-05 02:14:38] 2001:db8:aaaa:1::5 connected via 203.0.113.10 to port 8443, forwarded to port 443 as fallback 100.116.6.34
 [2026-12-05 02:15:02] Closed a connection from 203.0.113.10: no PROXY protocol header arrived in time. Is PROXY protocol switched on at the proxy?
 [2026-12-05 02:15:10] Refused 192.0.2.77 (not in trusted_proxies).
 ```
@@ -111,11 +111,11 @@ it uses says nothing about the client: the PROXY protocol header carries an
 IPv4 or an IPv6 client's address over either.
 
 A server that only speaks IPv4 cannot be shown an IPv6 address. A client
-who reaches the proxy over IPv6 is shown under a stand-in IPv4 address taken
-from `ipv6_fallback`. The stand-in is derived from the client's /64, so the same
+who reaches the proxy over IPv6 is shown under a fallback address taken
+from `ipv6_fallback`. The fallback address is derived from the client's /64, so the same
 household gets the same address every time and per-address limits and bans keep
-working. Two households can land on the same stand-in, since the pool is far
-smaller than IPv6; the log records which client is behind which stand-in.
+working. Two households can land on the same fallback address, since the pool is far
+smaller than IPv6; the log records which client is behind which fallback address.
 
 The default pool, `100.64.0.0/10`, is the range carriers use for their own
 address translation, so no client reaches a server from it over the internet.
@@ -136,7 +136,7 @@ ipv6_support = true
 This needs working IPv6 on the machine itself: the server's answers are
 addressed to the client, and Windows has to have a route for them before they
 can be turned back. On a machine without one, or when the IPv6 connection to
-the server fails, the client gets the stand-in address and the log says
+the server fails, the client gets the fallback address and the log says
 why; after a failure IPv6 is tried again a minute later. Check first that the
 server, its ban list and its database store an IPv6 address correctly.
 
@@ -199,7 +199,7 @@ protection on, HAProxy 3.0 as the proxy:
 - With `ipv6_support = true` and a server bound to `::`: the server sees the client's
   IPv6 address, 1,000 simultaneous connections all established, and 300 MB
   echoed intact at 120 to 145 Mbit/s each way. On a machine with no IPv6
-  route, and with a route that leads nowhere, clients got the stand-in.
+  route, and with a route that leads nowhere, clients got the fallback address.
 - A proxy connecting over IPv6 (Windows Server 2025 only): IPv4 and IPv6
   clients arrived as they do through a proxy connecting over IPv4.
 - 500 MB echoed through one connection intact, at 120 to 140 Mbit/s each way.

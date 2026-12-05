@@ -5,7 +5,7 @@
 trusted_proxies = []
 
 # language = "auto"               # "auto", "en" or "zh-TW"
-# ipv6_fallback = "100.64.0.0/10" # the IPv4 network IPv6 clients are shown under
+# ipv6_fallback = "100.64.0.0/10" # fallback addresses for IPv6 clients where IPv6 support is off
 # log_connections = true          # one log line per connection
 # header_timeout_seconds = 5      # how long to wait for the PROXY protocol header
 # connections_per_second = 250    # lower it for a server that accepts connections slowly

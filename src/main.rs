@@ -261,8 +261,8 @@ pub fn run(
         for (sockets, forward) in listeners {
             if forward.ipv6_support {
                 say!(
-                    "Listening on port {}, forwarding to port {}; IPv6 clients keep their own address.",
-                    "監聽 port {}，轉送到 port {}；IPv6 用戶端以自己的位址顯示。",
+                    "Listening on port {}, forwarding to port {}, IPv6 support on.",
+                    "監聽 port {}，轉送到 port {}，已啟用 IPv6 支援。",
                     forward.listen,
                     forward.target
                 );

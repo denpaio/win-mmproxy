@@ -33,7 +33,7 @@ static UNREACHABLE: Limiter = Limiter::new();
 static IPV6_FAILED: Limiter = Limiter::new();
 
 /// After a failed IPv6 connection to a server, how long IPv6 clients get
-/// a stand-in before IPv6 is tried again: a server that does not answer costs
+/// a fallback address before IPv6 is tried again: a server that does not answer costs
 /// each attempt [`CONNECT_TIMEOUT`], which one client a minute can bear.
 const IPV6_SUSPENSION: Duration = Duration::from_secs(60);
 
@@ -41,7 +41,7 @@ pub struct Proxy {
     config: Config,
     nat: Arc<NatTable>,
     /// Set by a failed IPv6 connection to a server: until then IPv6
-    /// clients get a stand-in.
+    /// clients get a fallback address.
     ipv6_resumes: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
@@ -49,8 +49,8 @@ pub struct Proxy {
 #[derive(Clone, Copy)]
 struct Client {
     shown: IpAddr,
-    /// The IPv6 address `shown` stands in for, when it is a stand-in.
-    stand_in_for: Option<Ipv6Addr>,
+    /// The IPv6 address `shown` stands in for, when it is a fallback address.
+    fallback_for: Option<Ipv6Addr>,
 }
 
 impl Proxy {
@@ -186,7 +186,7 @@ impl Proxy {
                 Err(error) => error,
             };
             match client {
-                // The client is not turned away for it: it gets the stand-in
+                // The client is not turned away for it: it gets the fallback address
                 // an IPv6 client has without the setting.
                 Some(Client {
                     shown: IpAddr::V6(v6),
@@ -196,16 +196,16 @@ impl Proxy {
                         Some(std::time::Instant::now() + IPV6_SUSPENSION);
                     say_limited!(
                         IPV6_FAILED,
-                        "Cannot reach the server over IPv6 at {}: {}. For the next {} \
-                         seconds IPv6 clients are shown under a stand-in IPv4 address. If the \
+                        "Cannot reach the server over IPv6 at {}: {}. IPv6 support is \
+                         suspended for {} seconds. If the \
                          server does not accept IPv6 connections on this port, remove \
                          \"ipv6_support = true\" from this [[forward]] block.",
-                        "無法用 IPv6 連上伺服器 {}：{}。接下來 {} 秒，IPv6 用戶端改用替代的 IPv4 位址顯示。如果伺服器在這個 port 不接受 IPv6 連線，請拿掉這個 [[forward]] 區塊的 \"ipv6_support = true\"。",
+                        "無法用 IPv6 連上伺服器 {}：{}。IPv6 支援暫停 {} 秒。如果伺服器在這個 port 不接受 IPv6 連線，請拿掉這個 [[forward]] 區塊的 \"ipv6_support = true\"。",
                         target,
                         error,
                         IPV6_SUSPENSION.as_secs()
                     );
-                    plan = Some(self.stand_in(v6));
+                    plan = Some(self.fallback(v6));
                 }
                 _ => {
                     say_limited!(
@@ -225,10 +225,10 @@ impl Proxy {
             match client {
                 Some(Client {
                     shown,
-                    stand_in_for: Some(v6),
+                    fallback_for: Some(v6),
                 }) => say!(
-                    "{} connected via {} to port {}, forwarded to port {} as {}",
-                    "{} 經由 {} 連到 port {}，轉送到 port {}，顯示為 {}",
+                    "{} connected via {} to port {}, forwarded to port {} as fallback {}",
+                    "{} 經由 {} 連到 port {}，轉送到 port {}，fallback 為 {}",
                     v6,
                     peer_ip,
                     forward.listen,
@@ -268,7 +268,7 @@ impl Proxy {
             IpAddr::V4(_) => {
                 let client = Client {
                     shown: named,
-                    stand_in_for: None,
+                    fallback_for: None,
                 };
                 return (client, reply_source(named));
             }
@@ -283,26 +283,26 @@ impl Proxy {
             if let Some(local) = reply_source(named) {
                 let client = Client {
                     shown: named,
-                    stand_in_for: None,
+                    fallback_for: None,
                 };
                 return (client, Some(local));
             }
             say_limited!(
                 NO_IPV6_ROUTE,
                 "This machine has no IPv6 route to {}, so the server's answers could not \
-                 leave; the client is shown under a stand-in IPv4 address instead.",
-                "這台主機沒有通往 {} 的 IPv6 路由，伺服器的回覆送不出去；改用替代的 IPv4 位址顯示這個用戶端。",
+                 leave; this connection uses a fallback address instead.",
+                "這台主機沒有通往 {} 的 IPv6 路由，伺服器的回覆送不出去；這條連線改用 fallback 位址。",
                 v6
             );
         }
-        self.stand_in(v6)
+        self.fallback(v6)
     }
 
-    fn stand_in(&self, v6: Ipv6Addr) -> (Client, Option<SocketAddr>) {
+    fn fallback(&self, v6: Ipv6Addr) -> (Client, Option<SocketAddr>) {
         let shown = IpAddr::V4(map_ipv6(v6, self.config.ipv6_fallback));
         let client = Client {
             shown,
-            stand_in_for: Some(v6),
+            fallback_for: Some(v6),
         };
         (client, reply_source(shown))
     }
@@ -652,7 +652,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ipv6_client_is_registered_under_its_stand_in() {
+    async fn ipv6_client_is_registered_under_its_fallback() {
         let (target_port, mut seen) = echo_server().await;
         let (addr, nat) = start("127.0.0.1", target_port).await;
 
@@ -765,7 +765,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ipv6_client_gets_a_stand_in_when_the_server_refuses_ipv6() {
+    async fn ipv6_client_gets_a_fallback_when_the_server_refuses_ipv6() {
         // An IPv4-only server: nothing listens on [::1] at its port.
         let (target_port, mut seen) = echo_server().await;
         let (addr, nat) = start_with("127.0.0.1", target_port, "ipv6_support = true").await;

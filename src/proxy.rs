@@ -66,9 +66,16 @@ impl Proxy {
         &self.config
     }
 
-    pub async fn serve(self: Arc<Self>, listener: TcpListener, forward: Forward) {
+    /// Serves one `[[forward]]` block on every socket listening for it.
+    pub async fn serve(self: Arc<Self>, listeners: Vec<TcpListener>, forward: Forward) {
         // One per game port: each server has an accept queue of its own.
         let pacer = Arc::new(Pacer::new(self.config.connections_per_second));
+        for listener in listeners {
+            tokio::spawn(Arc::clone(&self).accept(listener, forward, Arc::clone(&pacer)));
+        }
+    }
+
+    async fn accept(self: Arc<Self>, listener: TcpListener, forward: Forward, pacer: Arc<Pacer>) {
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
@@ -533,7 +540,16 @@ mod tests {
         target_port: u16,
         forward_extra: &str,
     ) -> (SocketAddr, Arc<NatTable>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        start_on("127.0.0.1:0", trusted, target_port, forward_extra).await
+    }
+
+    async fn start_on(
+        bind: &str,
+        trusted: &str,
+        target_port: u16,
+        forward_extra: &str,
+    ) -> (SocketAddr, Arc<NatTable>) {
+        let listener = TcpListener::bind(bind).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let source = format!(
             "trusted_proxies = [\"{trusted}\"]\nheader_timeout_seconds = 1\n[[forward]]\nlisten = {}\ntarget = {target_port}\n{forward_extra}\n",
@@ -543,7 +559,7 @@ mod tests {
         let config = config::parse(&source).unwrap();
         let forward = config.forwards[0];
         let proxy = Proxy::new(config, Arc::clone(&nat));
-        tokio::spawn(proxy.serve(listener, forward));
+        tokio::spawn(proxy.serve(vec![listener], forward));
         (addr, nat)
     }
 
@@ -573,6 +589,35 @@ mod tests {
 
         client.write_all(b"again").await.unwrap();
         assert_eq!(read_some(&mut client).await, b"again");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_connecting_over_ipv6_is_served_like_one_over_ipv4() {
+        let listener = TcpListener::bind("[::1]:0").await.unwrap();
+        let target_port = listener.local_addr().unwrap().port();
+        let (addr, nat) = start_on("[::1]:0", "::1", target_port, "ipv6_support = true").await;
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"PROXY TCP6 2001:db8::1 2001:db8::2 4000 443\r\nhello")
+            .await
+            .unwrap();
+        let (mut server_side, _) = listener.accept().await.unwrap();
+        assert_eq!(read_some(&mut server_side).await, b"hello");
+        assert_eq!(nat.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_over_ipv6_outside_trusted_proxies_is_refused() {
+        let (target_port, _seen) = echo_server().await;
+        let (addr, nat) = start_on("[::1]:0", "2001:db8::/32", target_port, "").await;
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let _ = client
+            .write_all(b"PROXY TCP4 198.51.100.24 10.0.0.5 51234 443\r\nhello")
+            .await;
+        assert!(read_some(&mut client).await.is_empty());
+        assert_eq!(nat.len(), 0);
     }
 
     #[tokio::test]

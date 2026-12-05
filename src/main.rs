@@ -11,7 +11,7 @@ mod proxy_protocol;
 mod service;
 
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -223,9 +223,9 @@ pub fn run(
         );
 
         let mut listeners = Vec::new();
+        let mut ipv4_only = false;
         for forward in &config.forwards {
-            let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, forward.listen));
-            let listener = listen(address).map_err(|error| {
+            let in_use = |error: std::io::Error| {
                 text!(
                     "Cannot listen on port {}: {}. Is another program, or another copy of this \
                      one, already using it?",
@@ -233,15 +233,32 @@ pub fn run(
                     forward.listen,
                     error
                 )
-            })?;
-            listeners.push((listener, *forward));
+            };
+            let mut sockets =
+                vec![listen((Ipv4Addr::UNSPECIFIED, forward.listen).into()).map_err(in_use)?];
+            // A proxy may connect over either family. A machine with IPv6
+            // turned off cannot open the second socket and does not need it.
+            match listen((Ipv6Addr::UNSPECIFIED, forward.listen).into()) {
+                Ok(socket) => sockets.push(socket),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    return Err(in_use(error));
+                }
+                Err(_) => ipv4_only = true,
+            }
+            listeners.push((sockets, *forward));
+        }
+        if ipv4_only {
+            say!(
+                "IPv6 is not available on this machine: proxies can connect over IPv4 only.",
+                "這台主機沒有啟用 IPv6：代理伺服器只能用 IPv4 連進來。"
+            );
         }
 
         let nat = Arc::new(NatTable::new());
         start_translation(&config, &nat)?;
 
         let proxy = Proxy::new(config, nat);
-        for (listener, forward) in listeners {
+        for (sockets, forward) in listeners {
             if forward.ipv6_support {
                 say!(
                     "Listening on port {}, forwarding to port {}; IPv6 players keep their own address.",
@@ -257,7 +274,7 @@ pub fn run(
                     forward.target
                 );
             }
-            tokio::spawn(Arc::clone(&proxy).serve(listener, forward));
+            tokio::spawn(Arc::clone(&proxy).serve(sockets, forward));
         }
         let running = text!(
             "Running. Accepting PROXY protocol connections from {} trusted source(s).",
@@ -280,7 +297,14 @@ pub fn run(
 const ACCEPT_BACKLOG: i32 = 4096;
 
 fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
-    let socket = TcpSocket::new_v4()?;
+    let socket = if address.is_ipv6() {
+        let socket = TcpSocket::new_v6()?;
+        // The IPv4 socket has the port already; this one takes IPv6 alone.
+        socket2::SockRef::from(&socket).set_only_v6(true)?;
+        socket
+    } else {
+        TcpSocket::new_v4()?
+    };
     socket.bind(address)?;
     let listener = socket.listen(ACCEPT_BACKLOG as u32)?;
     #[cfg(windows)]

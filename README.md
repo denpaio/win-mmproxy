@@ -105,8 +105,10 @@ than ten seconds away is closed instead of queued.
 
 ### IPv6 players
 
-The proxy always connects to win-mmproxy over IPv4; the PROXY protocol header
-carries an IPv6 player's address all the same.
+The proxy may connect to win-mmproxy over IPv4 or IPv6, whichever the machine
+has; list its IPv6 network in `trusted_proxies` like any other. Which of the two
+it uses says nothing about the player: the PROXY protocol header carries an
+IPv4 or an IPv6 player's address over either.
 
 A game server that only speaks IPv4 cannot be shown an IPv6 address. A player
 who reaches the proxy over IPv6 is shown under a stand-in IPv4 address taken
@@ -198,6 +200,8 @@ protection on, HAProxy 3.0 as the proxy:
   IPv6 address, 1,000 simultaneous connections all established, and 300 MB
   echoed intact at 120 to 145 Mbit/s each way. On a machine with no IPv6
   route, and with a route that leads nowhere, players got the stand-in.
+- A proxy connecting over IPv6 (Windows Server 2025 only): IPv4 and IPv6
+  players arrived as they do through a proxy connecting over IPv4.
 - 500 MB echoed through one connection intact, at 120 to 140 Mbit/s each way.
   A direct connection between the same machines managed 380 Mbit/s: every
   packet passes through this program twice, so it is the bottleneck above
@@ -209,7 +213,6 @@ protection on, HAProxy 3.0 as the proxy:
 
 - TCP only.
 - The game server must run on the same machine.
-- The proxy reaches win-mmproxy over IPv4 only.
 - x64 only: WinDivert has no ARM64 build.
 
 ## Building

@@ -253,6 +253,7 @@ version = "0.1.0"
 dependencies = [
  "embed-manifest",
  "serde",
+ "socket2",
  "tokio",
  "toml",
  "windows-service",

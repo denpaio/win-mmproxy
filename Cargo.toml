@@ -15,6 +15,7 @@ strip = true
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
+socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "signal"] }
 toml = "1.2.3"
 

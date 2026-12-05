@@ -2,9 +2,8 @@
 //! relays the rest to the game server over a connection the NAT table rewrites.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -12,10 +11,11 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::time::timeout;
 
 use crate::cidr::{canonical, map_ipv6};
-use crate::config::Config;
+use crate::config::{Config, Forward};
+use crate::log::Limiter;
 use crate::nat::{NatTable, Registration};
 use crate::proxy_protocol::{self, Parsed};
-use crate::{say, text};
+use crate::{say, say_limited, text};
 
 /// Long enough for the system to retransmit a lost SYN twice: Windows Server
 /// 2019 waits 3 seconds before the first retry and 6 before the second.
@@ -24,24 +24,41 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// of its teardown are still translated.
 const TEARDOWN_GRACE: Duration = Duration::from_secs(5);
 const BIND_ATTEMPTS: usize = 8;
-/// Log one rejected untrusted peer out of this many, so a flood cannot fill the disk.
-const REJECT_LOG_INTERVAL: u64 = 100;
+
+static UNTRUSTED: Limiter = Limiter::new();
+static NO_HEADER: Limiter = Limiter::new();
+static NO_IPV6_ROUTE: Limiter = Limiter::new();
+static TOO_MANY: Limiter = Limiter::new();
+static UNREACHABLE: Limiter = Limiter::new();
+static IPV6_FAILED: Limiter = Limiter::new();
+
+/// After a failed IPv6 connection to a game server, how long IPv6 players get
+/// a stand-in before IPv6 is tried again: a server that does not answer costs
+/// each attempt [`CONNECT_TIMEOUT`], which one player a minute can bear.
+const IPV6_SUSPENSION: Duration = Duration::from_secs(60);
 
 pub struct Proxy {
     config: Config,
     nat: Arc<NatTable>,
-    rejected: AtomicU64,
-    pacer: Pacer,
+    /// Set by a failed IPv6 connection to a game server: until then IPv6
+    /// players get a stand-in.
+    ipv6_resumes: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+/// The player a connection is for, as the game server is to see them.
+#[derive(Clone, Copy)]
+struct Player {
+    shown: IpAddr,
+    /// The IPv6 address `shown` stands in for, when it is a stand-in.
+    stand_in_for: Option<Ipv6Addr>,
 }
 
 impl Proxy {
     pub fn new(config: Config, nat: Arc<NatTable>) -> Arc<Self> {
-        let config_rate = config.connections_per_second;
         Arc::new(Self {
             config,
             nat,
-            rejected: AtomicU64::new(0),
-            pacer: Pacer::new(config_rate),
+            ipv6_resumes: std::sync::Mutex::new(None),
         })
     }
 
@@ -49,12 +66,15 @@ impl Proxy {
         &self.config
     }
 
-    pub async fn serve(self: Arc<Self>, listener: TcpListener, target_port: u16) {
+    pub async fn serve(self: Arc<Self>, listener: TcpListener, forward: Forward) {
+        // One per game port: each server has an accept queue of its own.
+        let pacer = Arc::new(Pacer::new(self.config.connections_per_second));
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
                     let proxy = Arc::clone(&self);
-                    tokio::spawn(async move { proxy.handle(stream, peer, target_port).await });
+                    let pacer = Arc::clone(&pacer);
+                    tokio::spawn(async move { proxy.handle(stream, peer, forward, &pacer).await });
                 }
                 // Out of handles or memory: back off instead of spinning.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -62,18 +82,21 @@ impl Proxy {
         }
     }
 
-    async fn handle(&self, mut inbound: TcpStream, peer: SocketAddr, target_port: u16) {
+    async fn handle(
+        &self,
+        mut inbound: TcpStream,
+        peer: SocketAddr,
+        forward: Forward,
+        pacer: &Pacer,
+    ) {
         let peer_ip = canonical(peer.ip());
         if !self.config.is_trusted(peer_ip) {
-            let count = self.rejected.fetch_add(1, Ordering::Relaxed);
-            if count.is_multiple_of(REJECT_LOG_INTERVAL) {
-                say!(
-                    "Refused {} (not in trusted_proxies); {} refused so far.",
-                    "已拒絕 {}（不在 trusted_proxies 內）；累計拒絕 {} 次。",
-                    peer_ip,
-                    count + 1
-                );
-            }
+            say_limited!(
+                UNTRUSTED,
+                "Refused {} (not in trusted_proxies).",
+                "已拒絕 {}（不在 trusted_proxies 內）。",
+                peer_ip
+            );
             return;
         }
 
@@ -85,7 +108,8 @@ impl Proxy {
         {
             Ok(Ok(result)) => result,
             Ok(Err(reason)) => {
-                say!(
+                say_limited!(
+                    NO_HEADER,
                     "Closed a connection from {}: {}.",
                     "已關閉來自 {} 的連線：{}。",
                     peer_ip,
@@ -94,7 +118,8 @@ impl Proxy {
                 return;
             }
             Err(_) => {
-                say!(
+                say_limited!(
+                    NO_HEADER,
                     "Closed a connection from {}: no PROXY protocol header arrived in time. Is \
                      PROXY protocol switched on at the proxy?",
                     "已關閉來自 {} 的連線：等不到 PROXY protocol 標頭。代理伺服器有開啟 PROXY protocol 嗎？",
@@ -104,70 +129,109 @@ impl Proxy {
             }
         };
 
-        let client = match source.map(|addr| canonical(addr.ip())) {
-            None => None,
-            Some(IpAddr::V4(v4)) => Some((v4, None)),
-            Some(IpAddr::V6(v6)) => Some((map_ipv6(v6, self.config.ipv6_pool), Some(v6))),
-        };
-        if let Some((shown, _)) = client
-            && !is_presentable(shown)
+        let source = source.map(|addr| canonical(addr.ip()));
+        if let Some(named) = source
+            && !is_presentable(named)
         {
-            say!(
+            say_limited!(
+                NO_HEADER,
                 "Closed a connection from {}: the header names {} as the player, which no game \
                  server could receive packets from.",
                 "已關閉來自 {} 的連線：標頭把 {} 當成玩家位址，遊戲伺服器不可能收到這種來源的封包。",
                 peer_ip,
-                shown
+                named
             );
             return;
         }
 
-        let local = match client {
-            Some((shown, _)) => reply_source(shown).or_else(|| arrival_address(&inbound)),
-            None => arrival_address(&inbound),
-        };
-        let Some(local) = local else {
-            say!(
-                "Cannot relay: this machine has no IPv4 address to reach the game server from.",
-                "無法轉送：這台主機沒有可用來連遊戲伺服器的 IPv4 位址。"
+        if !pacer.wait().await {
+            say_limited!(
+                TOO_MANY,
+                "Closed a connection for port {}: more new connections are waiting than \
+                 connections_per_second can hand over in {} seconds.",
+                "已關閉一條往 port {} 的連線：等待中的新連線超過 connections_per_second 在 {} 秒內能交出去的數量。",
+                forward.target,
+                Pacer::MAX_WAIT.as_secs()
             );
             return;
-        };
+        }
 
-        // A client that is this machine itself needs no translation.
-        let shown = client
-            .map(|(shown, _)| shown)
-            .filter(|shown| *shown != local);
-        let (mut outbound, registration) = match self.connect(local, target_port, shown).await {
-            Ok(pair) => pair,
-            Err(error) => {
-                say!(
-                    "Cannot reach the game server at {}:{}: {}. Is it running and listening on \
-                     this address?",
-                    "連不上遊戲伺服器 {}:{}：{}。它有在執行、而且有監聽這個位址嗎？",
-                    local,
-                    target_port,
-                    error
+        let mut plan = source.map(|named| self.present(named, forward));
+        let (mut outbound, registration, player) = loop {
+            let player = plan.map(|(player, _)| player);
+            let local = plan
+                .and_then(|(_, local)| local)
+                .or_else(|| arrival_address(&inbound));
+            let Some(local) = local else {
+                say_limited!(
+                    UNREACHABLE,
+                    "Cannot relay: this machine has no IPv4 address to reach the game server from.",
+                    "無法轉送：這台主機沒有可用來連遊戲伺服器的 IPv4 位址。"
                 );
                 return;
+            };
+            // A client that is this machine itself needs no translation.
+            let shown = player.map(|p| p.shown).filter(|shown| *shown != local.ip());
+            let mut target = local;
+            target.set_port(forward.target);
+            let error = match self.connect(target, shown).await {
+                Ok((outbound, registration)) => break (outbound, registration, player),
+                Err(error) => error,
+            };
+            match player {
+                // The player is not turned away for it: they get the stand-in
+                // an IPv6 player has without the setting.
+                Some(Player {
+                    shown: IpAddr::V6(v6),
+                    ..
+                }) => {
+                    *self.ipv6_resumes.lock().unwrap() =
+                        Some(std::time::Instant::now() + IPV6_SUSPENSION);
+                    say_limited!(
+                        IPV6_FAILED,
+                        "Cannot reach the game server over IPv6 at {}: {}. For the next {} \
+                         seconds IPv6 players are shown under a stand-in IPv4 address. If the \
+                         game server does not accept IPv6 connections on this port, remove \
+                         \"ipv6_support = true\" from this [[forward]] block.",
+                        "無法用 IPv6 連上遊戲伺服器 {}：{}。接下來 {} 秒，IPv6 玩家改用替代的 IPv4 位址顯示。如果遊戲伺服器在這個 port 不接受 IPv6 連線，請拿掉這個 [[forward]] 區塊的 \"ipv6_support = true\"。",
+                        target,
+                        error,
+                        IPV6_SUSPENSION.as_secs()
+                    );
+                    plan = Some(self.stand_in(v6));
+                }
+                _ => {
+                    say_limited!(
+                        UNREACHABLE,
+                        "Cannot reach the game server at {}: {}. Is it running and listening on \
+                         this address?",
+                        "連不上遊戲伺服器 {}：{}。它有在執行、而且有監聽這個位址嗎？",
+                        target,
+                        error
+                    );
+                    return;
+                }
             }
         };
 
         if self.config.log_connections {
-            match client {
-                Some((shown, Some(v6))) => say!(
+            match player {
+                Some(Player {
+                    shown,
+                    stand_in_for: Some(v6),
+                }) => say!(
                     "Player {} (shown to the game server as {}) -> port {}, via {}",
                     "玩家 {}（對遊戲伺服器顯示為 {}）-> port {}，經由 {}",
                     v6,
                     shown,
-                    target_port,
+                    forward.target,
                     peer_ip
                 ),
-                Some((shown, None)) => say!(
+                Some(Player { shown, .. }) => say!(
                     "Player {} -> port {}, via {}",
                     "玩家 {} -> port {}，經由 {}",
                     shown,
-                    target_port,
+                    forward.target,
                     peer_ip
                 ),
                 None => {}
@@ -188,32 +252,87 @@ impl Proxy {
         }
     }
 
+    /// How the game server is to see the player the header names, and the
+    /// address of this machine to reach the server on, when one is called for.
+    fn present(&self, named: IpAddr, forward: Forward) -> (Player, Option<SocketAddr>) {
+        let v6 = match named {
+            IpAddr::V4(_) => {
+                let player = Player {
+                    shown: named,
+                    stand_in_for: None,
+                };
+                return (player, reply_source(named));
+            }
+            IpAddr::V6(v6) => v6,
+        };
+        let suspended = self
+            .ipv6_resumes
+            .lock()
+            .unwrap()
+            .is_some_and(|resumes| std::time::Instant::now() < resumes);
+        if forward.ipv6_support && !suspended {
+            if let Some(local) = reply_source(named) {
+                let player = Player {
+                    shown: named,
+                    stand_in_for: None,
+                };
+                return (player, Some(local));
+            }
+            say_limited!(
+                NO_IPV6_ROUTE,
+                "This machine has no IPv6 route to {}, so the game server's answers could not \
+                 leave; the player is shown under a stand-in IPv4 address instead.",
+                "這台主機沒有通往 {} 的 IPv6 路由，遊戲伺服器的回覆送不出去；改用替代的 IPv4 位址顯示這位玩家。",
+                v6
+            );
+        }
+        self.stand_in(v6)
+    }
+
+    fn stand_in(&self, v6: Ipv6Addr) -> (Player, Option<SocketAddr>) {
+        let shown = IpAddr::V4(map_ipv6(v6, self.config.ipv6_fallback));
+        let player = Player {
+            shown,
+            stand_in_for: Some(v6),
+        };
+        (player, reply_source(shown))
+    }
+
+    /// Connects to the game server at `target`, an address of this machine,
+    /// from that same address, presenting `client` as the peer.
     async fn connect(
         &self,
-        local: Ipv4Addr,
-        target_port: u16,
-        client: Option<Ipv4Addr>,
+        target: SocketAddr,
+        client: Option<IpAddr>,
     ) -> io::Result<(TcpStream, Option<Registration>)> {
-        let target = SocketAddr::new(IpAddr::V4(local), target_port);
-        self.pacer.wait().await;
+        let mut local = target;
+        local.set_port(0);
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let socket = TcpSocket::new_v4()?;
-            socket.bind(SocketAddr::new(IpAddr::V4(local), 0))?;
+            let socket = match local {
+                SocketAddr::V4(_) => TcpSocket::new_v4()?,
+                SocketAddr::V6(_) => TcpSocket::new_v6()?,
+            };
+            socket.bind(local)?;
             let proxy_port = socket.local_addr()?.port();
             // Registered before the SYN leaves, so the first packet is already translated.
             let registration = match client {
-                Some(client) => match self.nat.register(local, proxy_port, target_port, client) {
-                    Ok(registration) => Some(registration),
-                    Err(_) if attempts < BIND_ATTEMPTS => continue,
-                    Err(_) => {
-                        return Err(io::Error::other(text!(
-                            "no free local port",
-                            "沒有可用的本機 port"
-                        )));
+                Some(client) => {
+                    match self
+                        .nat
+                        .register(local.ip(), proxy_port, target.port(), client)
+                    {
+                        Ok(registration) => Some(registration),
+                        Err(_) if attempts < BIND_ATTEMPTS => continue,
+                        Err(_) => {
+                            return Err(io::Error::other(text!(
+                                "no free local port",
+                                "沒有可用的本機 port"
+                            )));
+                        }
                     }
-                },
+                }
                 None => None,
             };
             let connected = match timeout(CONNECT_TIMEOUT, socket.connect(target)).await {
@@ -249,6 +368,10 @@ struct Pacer {
 impl Pacer {
     /// How many connections may go at once after an idle spell.
     const BURST: u32 = 16;
+    /// A connection whose turn is further off than this is refused instead of
+    /// queued: by then a player has given up, and a queue without an end
+    /// would hold every waiting connection's memory for as long as a flood lasts.
+    const MAX_WAIT: Duration = Duration::from_secs(10);
 
     fn new(per_second: u32) -> Self {
         Self {
@@ -257,16 +380,29 @@ impl Pacer {
         }
     }
 
-    async fn wait(&self) {
-        let slot = {
-            let mut next = self.next.lock().unwrap();
-            let now = tokio::time::Instant::now();
-            let earliest = now.checked_sub(self.interval * Self::BURST).unwrap_or(now);
-            let slot = (*next).max(earliest);
-            *next = slot + self.interval;
-            slot
-        };
-        tokio::time::sleep_until(slot).await;
+    /// Waits for this connection's turn. `false` when the turn is too far off
+    /// to wait for.
+    async fn wait(&self) -> bool {
+        match self.reserve() {
+            Some(turn) => {
+                tokio::time::sleep_until(turn).await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes the next turn, unless it is further off than [`Self::MAX_WAIT`].
+    fn reserve(&self) -> Option<tokio::time::Instant> {
+        let mut next = self.next.lock().unwrap();
+        let now = tokio::time::Instant::now();
+        let earliest = now.checked_sub(self.interval * Self::BURST).unwrap_or(now);
+        let turn = (*next).max(earliest);
+        if turn > now + Self::MAX_WAIT {
+            return None;
+        }
+        *next = turn + self.interval;
+        Some(turn)
     }
 }
 
@@ -298,40 +434,52 @@ async fn read_header(stream: &mut TcpStream) -> Result<(Option<SocketAddr>, Vec<
 }
 
 /// The address of this machine the proxy connected to.
-fn arrival_address(inbound: &TcpStream) -> Option<Ipv4Addr> {
-    match inbound.local_addr().ok().map(|addr| canonical(addr.ip())) {
+fn arrival_address(inbound: &TcpStream) -> Option<SocketAddr> {
+    let address = match inbound.local_addr().ok().map(|addr| canonical(addr.ip())) {
         Some(IpAddr::V4(v4)) if !v4.is_loopback() || cfg!(not(windows)) => Some(v4),
         // Windows drops a packet that pairs a loopback address with a public
         // one, so a loopback or IPv6 arrival uses the primary address.
         _ => primary_ipv4(),
-    }
+    };
+    address.map(|v4| SocketAddr::new(v4.into(), 0))
 }
 
-/// The address of this machine that packets to `client` leave from.
+/// The address of this machine that packets to `client` leave from, of the
+/// same family as `client`.
 ///
 /// The game server answers the client from the address it was reached on, and
 /// Windows routes by source address: an answer from an interface with no route
 /// to the client is discarded before it can be intercepted. Reaching the
 /// server on this address is what guarantees its answers get out.
 #[cfg(windows)]
-fn reply_source(client: Ipv4Addr) -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+fn reply_source(client: IpAddr) -> Option<SocketAddr> {
+    let any: IpAddr = match client {
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    // Connecting a UDP socket sends nothing; it only makes the system choose a route.
+    let socket = UdpSocket::bind((any, 0)).ok()?;
     socket.connect((client, 9)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(v4) if !v4.is_unspecified() && !v4.is_loopback() => Some(v4),
-        _ => None,
-    }
+    let mut local = socket.local_addr().ok()?;
+    local.set_port(0);
+    // A link-local source means the route leads nowhere beyond the local network.
+    let link_local = matches!(local.ip(), IpAddr::V6(v6) if v6.is_unicast_link_local());
+    (!local.ip().is_unspecified() && !local.ip().is_loopback() && !link_local).then_some(local)
 }
 
-/// Without interception there is no reply path to protect.
+/// Without interception there is no reply path to protect: an IPv4 client is
+/// relayed from the address the proxy arrived on, an IPv6 one over loopback.
 #[cfg(not(windows))]
-fn reply_source(_client: Ipv4Addr) -> Option<Ipv4Addr> {
-    None
+fn reply_source(client: IpAddr) -> Option<SocketAddr> {
+    client
+        .is_ipv6()
+        .then_some(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))
 }
 
 /// Whether a host would accept packets claiming to come from `addr`.
-fn is_presentable(addr: Ipv4Addr) -> bool {
-    !(addr.is_unspecified() || addr.is_loopback() || addr.is_multicast() || addr.is_broadcast())
+fn is_presentable(addr: IpAddr) -> bool {
+    let broadcast = matches!(addr, IpAddr::V4(v4) if v4.is_broadcast());
+    !(addr.is_unspecified() || addr.is_loopback() || addr.is_multicast() || broadcast)
 }
 
 /// The address this machine uses to reach the internet. Connecting a UDP
@@ -377,15 +525,25 @@ mod tests {
     }
 
     async fn start(trusted: &str, target_port: u16) -> (SocketAddr, Arc<NatTable>) {
+        start_with(trusted, target_port, "").await
+    }
+
+    async fn start_with(
+        trusted: &str,
+        target_port: u16,
+        forward_extra: &str,
+    ) -> (SocketAddr, Arc<NatTable>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let source = format!(
-            "trusted_proxies = [\"{trusted}\"]\nheader_timeout_seconds = 1\n[[forward]]\nlisten = {}\ntarget = {target_port}\n",
+            "trusted_proxies = [\"{trusted}\"]\nheader_timeout_seconds = 1\n[[forward]]\nlisten = {}\ntarget = {target_port}\n{forward_extra}\n",
             addr.port()
         );
         let nat = Arc::new(NatTable::new());
-        let proxy = Proxy::new(config::parse(&source).unwrap(), Arc::clone(&nat));
-        tokio::spawn(proxy.serve(listener, target_port));
+        let config = config::parse(&source).unwrap();
+        let forward = config.forwards[0];
+        let proxy = Proxy::new(config, Arc::clone(&nat));
+        tokio::spawn(proxy.serve(listener, forward));
         (addr, nat)
     }
 
@@ -526,11 +684,11 @@ mod tests {
         let start = tokio::time::Instant::now();
         // The banked burst, plus the slot that is due right now.
         for _ in 0..=Pacer::BURST {
-            pacer.wait().await;
+            assert!(pacer.wait().await);
         }
         assert_eq!(start.elapsed(), Duration::ZERO);
         for _ in 0..10 {
-            pacer.wait().await;
+            assert!(pacer.wait().await);
         }
         assert_eq!(start.elapsed(), Duration::from_millis(100));
     }
@@ -541,8 +699,52 @@ mod tests {
         tokio::time::advance(Duration::from_secs(60)).await;
         let start = tokio::time::Instant::now();
         for _ in 0..=Pacer::BURST + 5 {
-            pacer.wait().await;
+            assert!(pacer.wait().await);
         }
         assert_eq!(start.elapsed(), Duration::from_millis(50));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pacer_refuses_a_turn_that_is_too_far_off() {
+        let pacer = Pacer::new(1);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        // The banked burst, the turn due now, and one turn for each second of the wait.
+        let queued = u64::from(Pacer::BURST) + 1 + Pacer::MAX_WAIT.as_secs();
+        for _ in 0..queued {
+            assert!(pacer.reserve().is_some());
+        }
+        assert!(pacer.reserve().is_none());
+        assert!(!pacer.wait().await);
+    }
+
+    #[tokio::test]
+    async fn ipv6_client_gets_a_stand_in_when_the_server_refuses_ipv6() {
+        // An IPv4-only server: nothing listens on [::1] at its port.
+        let (target_port, mut seen) = echo_server().await;
+        let (addr, nat) = start_with("127.0.0.1", target_port, "ipv6_support = true").await;
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"PROXY TCP6 2001:db8::1 2001:db8::2 4000 443\r\nv6")
+            .await
+            .unwrap();
+        assert_eq!(seen.recv().await.unwrap(), b"v6");
+        assert_eq!(nat.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ipv6_client_keeps_its_own_address_where_the_forward_allows_it() {
+        let listener = TcpListener::bind("[::1]:0").await.unwrap();
+        let target_port = listener.local_addr().unwrap().port();
+        let (addr, nat) = start_with("127.0.0.1", target_port, "ipv6_support = true").await;
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"PROXY TCP6 2001:db8::1 2001:db8::2 4000 443\r\nv6")
+            .await
+            .unwrap();
+        let (mut server_side, _) = listener.accept().await.unwrap();
+        assert_eq!(read_some(&mut server_side).await, b"v6");
+        assert_eq!(nat.len(), 1);
     }
 }

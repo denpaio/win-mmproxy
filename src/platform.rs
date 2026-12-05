@@ -57,12 +57,45 @@ pub fn system_language() -> Language {
     }
 }
 
-/// Makes the console show UTF-8, which is what this program prints.
+/// Whether the console window belongs to this process alone, as it does when
+/// the program was started by double-click rather than from a prompt or a script.
+#[cfg(windows)]
+pub fn owns_console() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut processes = [0u32; 2];
+    unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) == 1 }
+}
+
+#[cfg(not(windows))]
+pub fn owns_console() -> bool {
+    false
+}
+
+/// Makes the console show UTF-8, which is what this program prints. In a
+/// window of its own it also turns QuickEdit off: with it on, one click in the
+/// window starts a selection, and Windows then blocks the program's next line
+/// of output, and with it the whole program, until a key is pressed.
 #[cfg(windows)]
 pub fn prepare_console() {
-    use windows_sys::Win32::System::Console::SetConsoleOutputCP;
+    use windows_sys::Win32::System::Console::{
+        ENABLE_EXTENDED_FLAGS, ENABLE_QUICK_EDIT_MODE, GetConsoleMode, GetStdHandle,
+        STD_INPUT_HANDLE, SetConsoleMode, SetConsoleOutputCP,
+    };
     const CP_UTF8: u32 = 65001;
     unsafe { SetConsoleOutputCP(CP_UTF8) };
+    // A borrowed console keeps the mode its owner chose.
+    if owns_console() {
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0;
+            if GetConsoleMode(input, &mut mode) != 0 {
+                SetConsoleMode(
+                    input,
+                    (mode & !ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]

@@ -59,8 +59,11 @@ While it runs, the window shows what is happening. Addresses here are examples:
 [2026-12-05 02:14:31] Player 198.51.100.24 -> port 443, via 203.0.113.10
 [2026-12-05 02:14:38] Player 2001:db8:aaaa:1::5 (shown to the game server as 100.116.6.34) -> port 443, via 203.0.113.10
 [2026-12-05 02:15:02] Closed a connection from 203.0.113.10: no PROXY protocol header arrived in time. Is PROXY protocol switched on at the proxy?
-[2026-12-05 02:15:10] Refused 192.0.2.77 (not in trusted_proxies); 1 refused so far.
+[2026-12-05 02:15:10] Refused 192.0.2.77 (not in trusted_proxies).
 ```
+
+A message that repeats, such as a refused address during a flood, is shown at
+most once every ten seconds, with a count of the ones left out.
 
 Only the listening port needs to be reachable from outside. Stop forwarding the
 game server's own port on your router: a player who connects to it directly
@@ -71,12 +74,12 @@ bypasses the proxy.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `trusted_proxies` | none, required | Addresses or networks allowed to connect. Anyone else is dropped before a byte is read. |
-| `[[forward]]` | none, required | One block per game port: `listen`, the port win-mmproxy listens on, and `target`, the game server's port. |
+| `[[forward]]` | none, required | One block per game port: `listen`, the port win-mmproxy listens on, and `target`, the game server's port. Add `ipv6_support = true` for a game server that accepts IPv6; see below. |
 | `language` | `"auto"` | `"auto"` follows Windows; `"en"` or `"zh-TW"` to choose. |
-| `ipv6_pool` | `"100.64.0.0/10"` | Where IPv6 players are mapped; see below. |
+| `ipv6_fallback` | `"100.64.0.0/10"` | Where IPv6 players are mapped; see below. |
 | `header_timeout_seconds` | `5` | How long to wait for the PROXY protocol header. |
 | `log_connections` | `true` | Log one line per connection. |
-| `connections_per_second` | `250` | The most new connections handed to the game server each second; see below. |
+| `connections_per_second` | `250` | The most new connections handed to each game port each second; see below. |
 
 `trusted_proxies` has no default on purpose. Whoever can reach the listening
 port can claim to be any player, so the program does not start until the list
@@ -97,15 +100,43 @@ each dropped connection waits seconds for a retry.
 player beyond the rate waits a moment instead of being dropped: at the default
 of 250, a thousand players arriving in the same instant are all connected
 within four seconds. Lower it for a server that accepts connections slowly.
+Each `[[forward]]` block is paced on its own. A connection whose turn is more
+than ten seconds away is closed instead of queued.
 
 ### IPv6 players
 
+The proxy always connects to win-mmproxy over IPv4; the PROXY protocol header
+carries an IPv6 player's address all the same.
+
 A game server that only speaks IPv4 cannot be shown an IPv6 address. A player
 who reaches the proxy over IPv6 is shown under a stand-in IPv4 address taken
-from `ipv6_pool`. The stand-in is derived from the player's /64, so the same
+from `ipv6_fallback`. The stand-in is derived from the player's /64, so the same
 household gets the same address every time and per-address limits and bans keep
 working. Two households can land on the same stand-in, since the pool is far
 smaller than IPv6; the log records which player is behind which stand-in.
+
+The default pool, `100.64.0.0/10`, is the range carriers use for their own
+address translation, so no player reaches a server from it over the internet.
+Tailscale assigns addresses from the same range: on a machine that runs it,
+set `ipv6_fallback` to another range that no player can come from, such as
+`198.18.0.0/15`.
+
+A game server that accepts IPv6 connections on its port, one bound to `::`,
+can be shown the player's own IPv6 address instead:
+
+```toml
+[[forward]]
+listen = 8443
+target = 443
+ipv6_support = true
+```
+
+This needs working IPv6 on the machine itself: the server's answers are
+addressed to the player, and Windows has to have a route for them before they
+can be turned back. On a machine without one, or when the IPv6 connection to
+the game server fails, the player gets the stand-in address and the log says
+why; after a failure IPv6 is tried again a minute later. Check first that the
+game server, its ban list and its database store an IPv6 address correctly.
 
 ## Running as a service
 
@@ -120,7 +151,8 @@ win-mmproxy uninstall
 ```
 
 The service starts with Windows, restarts itself if it fails, and writes to
-`win-mmproxy.log` beside the program.
+`win-mmproxy.log` beside the program. At 10 MB the log is renamed
+`win-mmproxy.old.log`, replacing the previous one, and a new log is started.
 
 The settings are read when the service starts. After changing
 `win-mmproxy.toml`, restart it:
@@ -162,6 +194,10 @@ protection on, HAProxy 3.0 as the proxy:
   whether the proxy connects to the machine's public or private address.
 - 1,000 and 2,000 simultaneous connections, repeated, with a test server whose
   accept queue was as small as 16: every connection established.
+- With `ipv6_support = true` and a server bound to `::`: the server sees the player's
+  IPv6 address, 1,000 simultaneous connections all established, and 300 MB
+  echoed intact at 120 to 145 Mbit/s each way. On a machine with no IPv6
+  route, and with a route that leads nowhere, players got the stand-in.
 - 500 MB echoed through one connection intact, at 120 to 140 Mbit/s each way.
   A direct connection between the same machines managed 380 Mbit/s: every
   packet passes through this program twice, so it is the bottleneck above
@@ -173,7 +209,7 @@ protection on, HAProxy 3.0 as the proxy:
 
 - TCP only.
 - The game server must run on the same machine.
-- IPv4 towards the game server only; IPv6 players are mapped as described above.
+- The proxy reaches win-mmproxy over IPv4 only.
 - x64 only: WinDivert has no ARM64 build.
 
 ## Building

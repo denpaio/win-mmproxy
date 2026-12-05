@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 
 use crate::config::Config;
 use crate::log::Language;
@@ -131,7 +131,8 @@ fn absolute(path: PathBuf) -> PathBuf {
 }
 
 /// Runs until Ctrl+C. A window opened by double-click closes with the process,
-/// so on failure the message is held on screen until Enter is pressed.
+/// so there a failure's message is held on screen until Enter is pressed. Run
+/// from a prompt, a batch file or a scheduled task, it just exits.
 fn run_in_console(config_path: &Path) -> Result<(), String> {
     let result = load_config(config_path).and_then(|config| {
         run(
@@ -145,11 +146,13 @@ fn run_in_console(config_path: &Path) -> Result<(), String> {
     });
     if let Err(message) = &result {
         log::write_line(message);
-        println!(
-            "{}",
-            text!("Press Enter to close.", "按 Enter 鍵關閉視窗。")
-        );
-        let _ = std::io::stdin().read_line(&mut String::new());
+        if platform::owns_console() {
+            println!(
+                "{}",
+                text!("Press Enter to close.", "按 Enter 鍵關閉視窗。")
+            );
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
         return Err(String::new());
     }
     result
@@ -222,7 +225,7 @@ pub fn run(
         let mut listeners = Vec::new();
         for forward in &config.forwards {
             let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, forward.listen));
-            let listener = TcpListener::bind(address).await.map_err(|error| {
+            let listener = listen(address).map_err(|error| {
                 text!(
                     "Cannot listen on port {}: {}. Is another program, or another copy of this \
                      one, already using it?",
@@ -231,28 +234,37 @@ pub fn run(
                     error
                 )
             })?;
-            listeners.push((listener, forward.listen, forward.target));
+            listeners.push((listener, *forward));
         }
 
         let nat = Arc::new(NatTable::new());
         start_translation(&config, &nat)?;
 
         let proxy = Proxy::new(config, nat);
-        for (listener, listen, target) in listeners {
-            say!(
-                "Listening on port {}, forwarding to port {}.",
-                "監聽 port {}，轉送到 port {}。",
-                listen,
-                target
-            );
-            tokio::spawn(Arc::clone(&proxy).serve(listener, target));
+        for (listener, forward) in listeners {
+            if forward.ipv6_support {
+                say!(
+                    "Listening on port {}, forwarding to port {}; IPv6 players keep their own address.",
+                    "監聽 port {}，轉送到 port {}；IPv6 玩家以自己的位址顯示。",
+                    forward.listen,
+                    forward.target
+                );
+            } else {
+                say!(
+                    "Listening on port {}, forwarding to port {}.",
+                    "監聽 port {}，轉送到 port {}。",
+                    forward.listen,
+                    forward.target
+                );
+            }
+            tokio::spawn(Arc::clone(&proxy).serve(listener, forward));
         }
-        say!(
-            "Running. Accepting PROXY protocol connections from {} trusted source(s). {}",
-            "執行中。接受來自 {} 個信任來源的 PROXY protocol 連線。{}",
-            proxy.config().trusted_proxies.len(),
-            how_to_stop
+        let running = text!(
+            "Running. Accepting PROXY protocol connections from {} trusted source(s).",
+            "執行中。接受來自 {} 個信任來源的 PROXY protocol 連線。",
+            proxy.config().trusted_proxies.len()
         );
+        log::write_line(format!("{running} {how_to_stop}").trim_end());
         ready();
 
         stop.await;
@@ -261,13 +273,40 @@ pub fn run(
     })
 }
 
+/// How many connections may wait to be accepted. The default of 128 is fewer
+/// than the players a proxy reconnects at once after an interruption; those
+/// beyond it are dropped and retried seconds later. Twice the largest burst
+/// tested.
+const ACCEPT_BACKLOG: i32 = 4096;
+
+fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = TcpSocket::new_v4()?;
+    socket.bind(address)?;
+    let listener = socket.listen(ACCEPT_BACKLOG as u32)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::listen;
+        // Windows caps a plain backlog at 200 and takes a larger one only as a
+        // negated hint (`SOMAXCONN_HINT`); listening again resizes the queue.
+        unsafe { listen(listener.as_raw_socket() as _, -ACCEPT_BACKLOG) };
+    }
+    Ok(listener)
+}
+
 #[cfg(windows)]
 fn start_translation(config: &Config, nat: &Arc<NatTable>) -> Result<(), String> {
     let mut target_ports: Vec<u16> = config.forwards.iter().map(|f| f.target).collect();
     target_ports.sort_unstable();
     target_ports.dedup();
-    divert::start(&platform::program_dir(), &target_ports, Arc::clone(nat))
-        .map_err(|e| e.to_string())
+    let ipv6 = config.forwards.iter().any(|f| f.ipv6_support);
+    divert::start(
+        &platform::program_dir(),
+        &target_ports,
+        ipv6,
+        Arc::clone(nat),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Only Windows has WinDivert. Elsewhere the relay still works, which is what

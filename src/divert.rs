@@ -5,14 +5,15 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::GetLastError;
-use windows_sys::Win32::NetworkManagement::IpHelper::GetBestInterface;
+use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetBestInterfaceEx};
+use windows_sys::Win32::Networking::WinSock::{AF_INET6, SOCKADDR, SOCKADDR_IN6};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 use crate::nat::{NatTable, Rewrite};
@@ -64,10 +65,20 @@ impl Address {
 }
 
 /// The index of the interface packets to `destination` leave by.
-fn best_interface(destination: Ipv4Addr) -> u32 {
+fn best_interface(destination: IpAddr) -> u32 {
     let mut index = 0u32;
-    // The API takes the address in network byte order.
-    unsafe { GetBestInterface(u32::from_ne_bytes(destination.octets()), &mut index) };
+    match destination {
+        // The API takes the address in network byte order.
+        IpAddr::V4(v4) => unsafe {
+            GetBestInterface(u32::from_ne_bytes(v4.octets()), &mut index);
+        },
+        IpAddr::V6(v6) => unsafe {
+            let mut address: SOCKADDR_IN6 = std::mem::zeroed();
+            address.sin6_family = AF_INET6;
+            address.sin6_addr.u.Byte = v6.octets();
+            GetBestInterfaceEx((&raw const address).cast::<SOCKADDR>(), &mut index);
+        },
+    }
     index
 }
 
@@ -139,10 +150,15 @@ struct Diverter {
 // The handle is a kernel object WinDivert documents as usable from any thread.
 unsafe impl Send for Diverter {}
 
-/// Diverts every outgoing IPv4 TCP packet to or from `target_ports` through
-/// `nat`, on a thread of its own.
-pub fn start(dir: &Path, target_ports: &[u16], nat: Arc<NatTable>) -> Result<(), DivertError> {
-    let diverter = open(dir, &filter(target_ports))?;
+/// Diverts every outgoing TCP packet to or from `target_ports` through `nat`,
+/// on a thread of its own: IPv4 packets, and IPv6 ones too when `ipv6` is set.
+pub fn start(
+    dir: &Path,
+    target_ports: &[u16],
+    ipv6: bool,
+    nat: Arc<NatTable>,
+) -> Result<(), DivertError> {
+    let diverter = open(dir, &filter(target_ports, ipv6))?;
     std::thread::Builder::new()
         .name("divert".to_string())
         .spawn(move || run(diverter, &nat))
@@ -152,13 +168,14 @@ pub fn start(dir: &Path, target_ports: &[u16], nat: Arc<NatTable>) -> Result<(),
 
 /// Traffic between two addresses of this machine counts as outbound, so one
 /// direction keyword covers both the proxy's packets and the server's replies.
-fn filter(target_ports: &[u16]) -> String {
+fn filter(target_ports: &[u16], ipv6: bool) -> String {
     let ports = target_ports
         .iter()
         .map(|port| format!("tcp.DstPort == {port} or tcp.SrcPort == {port}"))
         .collect::<Vec<_>>()
         .join(" or ");
-    format!("outbound and ip and tcp and ({ports})")
+    let family = if ipv6 { "" } else { "ip and " };
+    format!("outbound and {family}tcp and ({ports})")
 }
 
 fn open(dir: &Path, filter: &str) -> Result<Diverter, DivertError> {
@@ -213,7 +230,7 @@ fn open(dir: &Path, filter: &str) -> Result<Diverter, DivertError> {
 }
 
 fn run(diverter: Diverter, nat: &NatTable) {
-    let mut interfaces: HashMap<Ipv4Addr, (u32, u32)> = HashMap::new();
+    let mut interfaces: HashMap<IpAddr, (u32, u32)> = HashMap::new();
     let mut send_failures = 0u64;
     let mut buffer = vec![0u8; MAX_PACKET];
     let mut address: Address = unsafe { std::mem::zeroed() };
@@ -294,9 +311,13 @@ mod tests {
     #[test]
     fn filter_names_every_game_port_in_both_directions() {
         assert_eq!(
-            filter(&[443, 6900]),
+            filter(&[443, 6900], false),
             "outbound and ip and tcp and (tcp.DstPort == 443 or tcp.SrcPort == 443 or \
              tcp.DstPort == 6900 or tcp.SrcPort == 6900)"
+        );
+        assert_eq!(
+            filter(&[443], true),
+            "outbound and tcp and (tcp.DstPort == 443 or tcp.SrcPort == 443)"
         );
     }
 }

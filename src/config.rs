@@ -14,18 +14,21 @@ pub const TEMPLATE_ZH: &str = include_str!("templates/win-mmproxy.zh-TW.toml");
 
 /// Carrier-grade NAT space: no client reaches a server from it over the
 /// internet, so a stand-in taken from it cannot be mistaken for a real player.
-const DEFAULT_IPV6_POOL: &str = "100.64.0.0/10";
+const DEFAULT_IPV6_FALLBACK: &str = "100.64.0.0/10";
 /// Measured against a server with the default accept queue of 200 on Windows
 /// Server 2019 and 2025 with Windows Firewall on: at this rate a burst of 1,000
 /// simultaneous players is handed over without a single dropped SYN.
 const DEFAULT_CONNECTIONS_PER_SECOND: u32 = 250;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Forward {
     /// The port this program listens on.
     pub listen: u16,
     /// The game server's port.
     pub target: u16,
+    /// Whether the game server accepts IPv6 connections on that port, so an
+    /// IPv6 player can be shown under their own address.
+    pub ipv6_support: bool,
 }
 
 #[derive(Debug)]
@@ -33,7 +36,7 @@ pub struct Config {
     /// `None` follows the system's display language.
     pub language: Option<Language>,
     pub trusted_proxies: Vec<Cidr>,
-    pub ipv6_pool: Cidr4,
+    pub ipv6_fallback: Cidr4,
     pub header_timeout: Duration,
     pub log_connections: bool,
     /// The most new connections handed to the game server each second.
@@ -52,7 +55,7 @@ impl Config {
 struct Raw {
     language: Option<String>,
     trusted_proxies: Option<Vec<String>>,
-    ipv6_pool: Option<String>,
+    ipv6_fallback: Option<String>,
     header_timeout_seconds: Option<u64>,
     log_connections: Option<bool>,
     connections_per_second: Option<u32>,
@@ -66,6 +69,7 @@ struct Raw {
 struct RawForward {
     listen: Option<i64>,
     target: Option<i64>,
+    ipv6_support: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,7 +81,7 @@ pub enum ConfigError {
     Language(String),
     NoTrustedProxies,
     TrustedProxy(String),
-    Ipv6Pool(String),
+    Ipv6Fallback(String),
     HeaderTimeout,
     ConnectionsPerSecond,
     NoForward,
@@ -107,8 +111,8 @@ impl fmt::Display for ConfigError {
                 name
             ),
             Self::UnknownForwardSetting(name) => text!(
-                "A [[forward]] block contains \"{}\". It takes only \"listen\" and \"target\".",
-                "有一個 [[forward]] 區塊寫了 \"{}\"。區塊裡只能有 \"listen\" 與 \"target\"。",
+                "A [[forward]] block contains \"{}\". It takes only \"listen\", \"target\" and \"ipv6_support\".",
+                "有一個 [[forward]] 區塊寫了 \"{}\"。區塊裡只能有 \"listen\"、\"target\" 與 \"ipv6_support\"。",
                 name
             ),
             Self::Language(value) => text!(
@@ -127,9 +131,9 @@ impl fmt::Display for ConfigError {
                 "trusted_proxies 裡的 \"{}\" 不是位址，也不是 203.0.113.0/24 這種網段寫法。",
                 value
             ),
-            Self::Ipv6Pool(value) => text!(
-                "ipv6_pool = \"{}\" is not an IPv4 network of /30 or larger, such as 100.64.0.0/10.",
-                "ipv6_pool = \"{}\" 不是 /30 以上的 IPv4 網段，寫法例如 100.64.0.0/10。",
+            Self::Ipv6Fallback(value) => text!(
+                "ipv6_fallback = \"{}\" is not an IPv4 network of /30 or larger, such as 100.64.0.0/10.",
+                "ipv6_fallback = \"{}\" 不是 /30 以上的 IPv4 網段，寫法例如 100.64.0.0/10。",
                 value
             ),
             Self::HeaderTimeout => text!(
@@ -173,13 +177,13 @@ impl fmt::Display for ConfigError {
 const SETTINGS: [&str; 7] = [
     "language",
     "trusted_proxies",
-    "ipv6_pool",
+    "ipv6_fallback",
     "header_timeout_seconds",
     "log_connections",
     "connections_per_second",
     "forward",
 ];
-const FORWARD_SETTINGS: [&str; 2] = ["listen", "target"];
+const FORWARD_SETTINGS: [&str; 3] = ["listen", "target", "ipv6_support"];
 
 /// Names the setting the file gets wrong, where the parser would only say
 /// which names it expected.
@@ -230,12 +234,15 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
         return Err(ConfigError::NoTrustedProxies);
     }
 
-    let pool = raw.ipv6_pool.as_deref().unwrap_or(DEFAULT_IPV6_POOL);
-    let ipv6_pool: Cidr4 = pool
+    let pool = raw
+        .ipv6_fallback
+        .as_deref()
+        .unwrap_or(DEFAULT_IPV6_FALLBACK);
+    let ipv6_fallback: Cidr4 = pool
         .parse()
         .ok()
         .filter(|p: &Cidr4| p.prefix <= 30)
-        .ok_or_else(|| ConfigError::Ipv6Pool(pool.to_string()))?;
+        .ok_or_else(|| ConfigError::Ipv6Fallback(pool.to_string()))?;
 
     let header_timeout = raw.header_timeout_seconds.unwrap_or(5);
     if !(1..=60).contains(&header_timeout) {
@@ -267,7 +274,11 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
         if forwards.iter().any(|f| f.listen == listen) {
             return Err(ConfigError::DuplicateListen(listen));
         }
-        forwards.push(Forward { listen, target });
+        forwards.push(Forward {
+            listen,
+            target,
+            ipv6_support: raw.ipv6_support.unwrap_or(false),
+        });
     }
     if forwards.is_empty() {
         return Err(ConfigError::NoForward);
@@ -276,7 +287,7 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
     Ok(Config {
         language,
         trusted_proxies,
-        ipv6_pool,
+        ipv6_fallback,
         header_timeout: Duration::from_secs(header_timeout),
         log_connections: raw.log_connections.unwrap_or(true),
         connections_per_second,
@@ -299,7 +310,8 @@ mod tests {
             config.forwards,
             [Forward {
                 listen: 8443,
-                target: 443
+                target: 443,
+                ipv6_support: false
             }]
         );
         assert_eq!(config.header_timeout, Duration::from_secs(5));
@@ -308,7 +320,7 @@ mod tests {
             config.connections_per_second,
             DEFAULT_CONNECTIONS_PER_SECOND
         );
-        assert_eq!(config.ipv6_pool, DEFAULT_IPV6_POOL.parse().unwrap());
+        assert_eq!(config.ipv6_fallback, DEFAULT_IPV6_FALLBACK.parse().unwrap());
         assert!(config.is_trusted("203.0.113.9".parse().unwrap()));
         assert!(!config.is_trusted("198.51.100.1".parse().unwrap()));
     }
@@ -318,15 +330,17 @@ mod tests {
         let config = parse(
             "language = \"zh-TW\"\n\
              trusted_proxies = [\"203.0.113.7\", \"2001:db8::/32\"]\n\
-             ipv6_pool = \"198.18.0.0/15\"\n\
+             ipv6_fallback = \"198.18.0.0/15\"\n\
              header_timeout_seconds = 10\n\
              log_connections = false\n\
              connections_per_second = 50\n\
-             [[forward]]\nlisten = 8443\ntarget = 443\n[[forward]]\nlisten = 16900\ntarget = 6900\n",
+             [[forward]]\nlisten = 8443\ntarget = 443\n[[forward]]\nlisten = 16900\ntarget = 6900\nipv6_support = true\n",
         )
         .unwrap();
         assert_eq!(config.language, Some(Language::TraditionalChinese));
         assert_eq!(config.forwards.len(), 2);
+        assert!(!config.forwards[0].ipv6_support);
+        assert!(config.forwards[1].ipv6_support);
         assert_eq!(config.header_timeout, Duration::from_secs(10));
         assert!(!config.log_connections);
         assert_eq!(config.connections_per_second, 50);
@@ -367,8 +381,8 @@ mod tests {
             ConfigError::Language("fr".into())
         );
         assert_eq!(
-            with("ipv6_pool = \"100.64.0.1/32\"", good),
-            ConfigError::Ipv6Pool("100.64.0.1/32".into())
+            with("ipv6_fallback = \"100.64.0.1/32\"", good),
+            ConfigError::Ipv6Fallback("100.64.0.1/32".into())
         );
         assert_eq!(
             with("header_timeout_seconds = 0", good),
@@ -457,7 +471,7 @@ mod tests {
             ConfigError::Language("x".into()),
             ConfigError::NoTrustedProxies,
             ConfigError::TrustedProxy("x".into()),
-            ConfigError::Ipv6Pool("x".into()),
+            ConfigError::Ipv6Fallback("x".into()),
             ConfigError::HeaderTimeout,
             ConfigError::ConnectionsPerSecond,
             ConfigError::NoForward,

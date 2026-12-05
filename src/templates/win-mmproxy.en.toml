@@ -5,7 +5,7 @@
 trusted_proxies = []
 
 # language = "auto"               # "auto", "en" or "zh-TW"
-# ipv6_pool = "100.64.0.0/10"     # IPv6 players are shown as addresses from this network
+# ipv6_fallback = "100.64.0.0/10" # the IPv4 network IPv6 players are shown under
 # log_connections = true          # one log line per connection
 # header_timeout_seconds = 5      # how long to wait for the PROXY protocol header
 # connections_per_second = 250    # lower it for a server that accepts connections slowly
@@ -15,3 +15,4 @@ trusted_proxies = []
 # [[forward]]
 # listen = 8443   # the port your proxy connects to
 # target = 443    # the game server's port
+# ipv6_support = true   # add only if the game server accepts IPv6 connections

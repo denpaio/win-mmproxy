@@ -5,7 +5,7 @@
 trusted_proxies = []
 
 # language = "auto"               # "auto"、"en" 或 "zh-TW"
-# ipv6_pool = "100.64.0.0/10"     # IPv6 玩家會顯示成這個網段裡的位址
+# ipv6_fallback = "100.64.0.0/10" # IPv6 玩家會顯示成這個 IPv4 網段裡的位址
 # log_connections = true          # 每條連線寫一行記錄
 # header_timeout_seconds = 5      # 等待 PROXY protocol 標頭的秒數
 # connections_per_second = 250    # 遊戲伺服器接受連線較慢時請調低
@@ -15,3 +15,4 @@ trusted_proxies = []
 # [[forward]]
 # listen = 8443   # 代理伺服器連進來的 port
 # target = 443    # 遊戲伺服器的 port
+# ipv6_support = true   # 遊戲伺服器有接受 IPv6 連線才加這一行

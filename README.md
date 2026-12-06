@@ -26,13 +26,16 @@ sockets: see [How it works](#how-it-works).
 - Administrator rights. Windows asks for them when the program starts.
 - `WinDivert.dll` and `WinDivert64.sys` from
   [WinDivert 2.2.2](https://github.com/basil00/WinDivert/releases/tag/v2.2.2),
-  in the same folder as `win-mmproxy.exe`.
+  in the same folder as `win-mmproxy.exe`. A release already contains them.
 - A server on the same machine that listens on all addresses (`0.0.0.0`)
   or on the machine's own address, not only on `127.0.0.1`.
 
 ## Quick start
 
-1. Put `win-mmproxy.exe`, `WinDivert.dll` and `WinDivert64.sys` in one folder.
+1. Download `win-mmproxy-x64.zip` from
+   [Releases](https://github.com/denpaio/win-mmproxy/releases) and unpack it
+   to a folder that stays put, such as `C:\win-mmproxy`. The program is not
+   code-signed yet, so Windows asks before running it the first time.
 2. Double-click `win-mmproxy.exe`. The first run creates `win-mmproxy.toml`
    beside it and stops.
 3. Open `win-mmproxy.toml` in Notepad and fill in two things:

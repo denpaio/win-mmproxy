@@ -276,6 +276,10 @@ pub fn run(
             }
             tokio::spawn(Arc::clone(&proxy).serve(sockets, forward));
         }
+        if proxy::primary_ipv4().is_none() {
+            let any_ipv6_support = proxy.config().forwards.iter().any(|f| f.ipv6_support);
+            log::write_line(&proxy::without_ipv4_route_notice(any_ipv6_support));
+        }
         let running = text!(
             "Running. Accepting PROXY protocol connections from {} trusted source(s).",
             "執行中。接受來自 {} 個信任來源的 PROXY protocol 連線。",

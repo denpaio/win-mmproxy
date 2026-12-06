@@ -172,8 +172,9 @@ impl Proxy {
             let Some(local) = local else {
                 say_limited!(
                     UNREACHABLE,
-                    "Cannot relay: this machine has no IPv4 address to reach the server from.",
-                    "無法轉送：這台主機沒有可用來連伺服器的 IPv4 位址。"
+                    "{}",
+                    "{}",
+                    closed_without_ipv4_route(source, peer_ip, forward.listen)
                 );
                 return;
             };
@@ -485,6 +486,44 @@ fn reply_source(client: IpAddr) -> Option<SocketAddr> {
         .then_some(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))
 }
 
+/// The line for a connection closed because nothing can be forwarded over
+/// IPv4. `client` is absent when the proxy spoke for itself.
+fn closed_without_ipv4_route(client: Option<IpAddr>, proxy: IpAddr, listen: u16) -> String {
+    match client {
+        Some(client) => text!(
+            "Closed {} via {} to port {}: this machine has no IPv4 route to forward it over.",
+            "已關閉 {} 經由 {} 連到 port {} 的連線：這台主機沒有 IPv4 路由，無法轉送。",
+            client,
+            proxy,
+            listen
+        ),
+        None => text!(
+            "Closed a connection from {} to port {}: this machine has no IPv4 route to \
+             forward it over.",
+            "已關閉來自 {} 連到 port {} 的連線：這台主機沒有 IPv4 路由，無法轉送。",
+            proxy,
+            listen
+        ),
+    }
+}
+
+/// What a machine with no IPv4 route can still do, said once at start-up.
+pub fn without_ipv4_route_notice(any_ipv6_support: bool) -> String {
+    if any_ipv6_support {
+        text!(
+            "This machine has no IPv4 route: only IPv6 clients can be served, and only on \
+             ports with IPv6 support on.",
+            "這台主機沒有 IPv4 路由：只有 IPv6 用戶端連得進來，而且只限已啟用 IPv6 支援的 port。"
+        )
+    } else {
+        text!(
+            "This machine has no IPv4 route: no client can be served until a [[forward]] \
+             block has \"ipv6_support = true\".",
+            "這台主機沒有 IPv4 路由：要在 [[forward]] 區塊加上 \"ipv6_support = true\"，IPv6 用戶端才連得進來。"
+        )
+    }
+}
+
 /// Whether a host would accept packets claiming to come from `addr`.
 fn is_presentable(addr: IpAddr) -> bool {
     let broadcast = matches!(addr, IpAddr::V4(v4) if v4.is_broadcast());
@@ -506,6 +545,27 @@ pub fn primary_ipv4() -> Option<Ipv4Addr> {
 mod tests {
     use super::*;
     use crate::config;
+
+    #[test]
+    fn a_connection_closed_for_want_of_an_ipv4_route_names_client_proxy_and_port() {
+        let proxy: IpAddr = "2001:db8::10".parse().unwrap();
+        assert_eq!(
+            closed_without_ipv4_route(Some("198.51.100.24".parse().unwrap()), proxy, 12000),
+            "Closed 198.51.100.24 via 2001:db8::10 to port 12000: this machine has no IPv4 \
+             route to forward it over."
+        );
+        assert_eq!(
+            closed_without_ipv4_route(None, proxy, 12000),
+            "Closed a connection from 2001:db8::10 to port 12000: this machine has no IPv4 \
+             route to forward it over."
+        );
+    }
+
+    #[test]
+    fn the_notice_without_an_ipv4_route_says_what_still_works() {
+        assert!(without_ipv4_route_notice(true).ends_with("on ports with IPv6 support on."));
+        assert!(without_ipv4_route_notice(false).ends_with("\"ipv6_support = true\"."));
+    }
 
     /// A server that reports each connection's first bytes, echoing them back.
     async fn echo_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {

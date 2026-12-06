@@ -29,6 +29,9 @@ sockets: see [How it works](#how-it-works).
   in the same folder as `win-mmproxy.exe`. A release already contains them.
 - A server on the same machine that listens on all addresses (`0.0.0.0`)
   or on the machine's own address, not only on `127.0.0.1`.
+- An IPv4 route on the machine. On a machine with IPv6 only, the program
+  serves IPv6 clients alone, on ports with `ipv6_support = true`, and says so
+  when it starts.
 
 ## Quick start
 
@@ -124,7 +127,8 @@ The default pool, `100.64.0.0/10`, is the range carriers use for their own
 address translation, so no client reaches a server from it over the internet.
 Tailscale assigns addresses from the same range: on a machine that runs it,
 set `ipv6_fallback` to another range that no client can come from, such as
-`198.18.0.0/15`.
+`198.18.0.0/15`. The same goes for a machine whose own network hands it an
+address from that range.
 
 A server that accepts IPv6 connections on its port, one bound to `::`,
 can be shown the client's own IPv6 address instead:
@@ -217,6 +221,9 @@ protection on, HAProxy 3.0 as the proxy:
 - TCP only.
 - The server must run on the same machine.
 - x64 only: WinDivert has no ARM64 build.
+- A machine with no IPv4 route cannot serve IPv4 clients, nor IPv6 clients on
+  a port without `ipv6_support = true`: their connections are closed and
+  logged.
 
 ## Building
 

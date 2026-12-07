@@ -11,6 +11,7 @@ use crate::text;
 pub const FILE_NAME: &str = "win-mmproxy.toml";
 pub const TEMPLATE_EN: &str = include_str!("templates/win-mmproxy.en.toml");
 pub const TEMPLATE_ZH: &str = include_str!("templates/win-mmproxy.zh-TW.toml");
+pub const TEMPLATE_JA: &str = include_str!("templates/win-mmproxy.ja.toml");
 
 /// Carrier-grade NAT space: no client reaches a server from it over the
 /// internet, so a fallback address taken from it cannot be mistaken for a real client.
@@ -97,76 +98,91 @@ impl fmt::Display for ConfigError {
             Self::Syntax(detail) => text!(
                 "The settings file has a mistake:\n{}",
                 "設定檔的格式有誤：\n{}",
+                "設定ファイルの書式に誤りがあります：\n{}",
                 detail
             ),
             Self::UnknownSetting(name) => text!(
                 "\"{}\" is not a setting of this program. Check its spelling.",
                 "本程式沒有 \"{}\" 這個設定，請檢查拼字。",
+                "\"{}\" という設定はこのプログラムにありません。綴りを確認してください。",
                 name
             ),
             Self::MisplacedSetting(name) => text!(
                 "\"{}\" is written below a [[forward]] line, so it is read as part of that \
                  block. Move it above the first [[forward]].",
                 "\"{}\" 寫在 [[forward]] 的下面，會被當成那個區塊的內容。請把它移到第一個 [[forward]] 的上面。",
+                "\"{}\" が [[forward]] の行より下に書かれているため、そのブロックの内容として読み込まれます。最初の [[forward]] より上に移してください。",
                 name
             ),
             Self::UnknownForwardSetting(name) => text!(
                 "A [[forward]] block contains \"{}\". It takes only \"listen\", \"target\" and \"ipv6_support\".",
                 "有一個 [[forward]] 區塊寫了 \"{}\"。區塊裡只能有 \"listen\"、\"target\" 與 \"ipv6_support\"。",
+                "[[forward]] ブロックに \"{}\" が書かれています。ブロックに書けるのは \"listen\"、\"target\"、\"ipv6_support\" だけです。",
                 name
             ),
             Self::Language(value) => text!(
-                "language = \"{}\" is not supported. Use \"auto\", \"en\" or \"zh-TW\".",
-                "language = \"{}\" 不支援，請填 \"auto\"、\"en\" 或 \"zh-TW\"。",
+                "language = \"{}\" is not supported. Use \"auto\", \"en\", \"zh-TW\" or \"ja\".",
+                "language = \"{}\" 不支援，請填 \"auto\"、\"en\"、\"zh-TW\" 或 \"ja\"。",
+                "language = \"{}\" には対応していません。\"auto\"、\"en\"、\"zh-TW\"、\"ja\" のいずれかを指定してください。",
                 value
             ),
             Self::NoTrustedProxies => text!(
                 "trusted_proxies is empty. List the addresses of the proxies that connect to this \
                  machine; without it anyone could forge a client's address.",
-                "trusted_proxies 是空的。請填入會連到這台主機的代理伺服器位址；不填的話任何人都能偽造用戶端的位址。"
+                "trusted_proxies 是空的。請填入會連到這台主機的代理伺服器位址；不填的話任何人都能偽造用戶端的位址。",
+                "trusted_proxies が空です。このマシンに接続するプロキシのアドレスを書いてください。空のままでは、誰でもクライアントのアドレスを偽装できます。"
             ),
             Self::TrustedProxy(value) => text!(
                 "trusted_proxies contains \"{}\", which is not an address or a network such as \
                  203.0.113.0/24.",
                 "trusted_proxies 裡的 \"{}\" 不是位址，也不是 203.0.113.0/24 這種網段寫法。",
+                "trusted_proxies の \"{}\" は、アドレスでも 203.0.113.0/24 のようなネットワークでもありません。",
                 value
             ),
             Self::Ipv6Fallback(value) => text!(
                 "ipv6_fallback = \"{}\" is not an IPv4 network of /30 or larger, such as 100.64.0.0/10.",
                 "ipv6_fallback = \"{}\" 不是 /30 以上的 IPv4 網段，寫法例如 100.64.0.0/10。",
+                "ipv6_fallback = \"{}\" は /30 以上の IPv4 ネットワークではありません。100.64.0.0/10 のように書いてください。",
                 value
             ),
             Self::HeaderTimeout => text!(
                 "header_timeout_seconds must be between 1 and 60.",
-                "header_timeout_seconds 必須介於 1 到 60 之間。"
+                "header_timeout_seconds 必須介於 1 到 60 之間。",
+                "header_timeout_seconds は 1 から 60 の間で指定してください。"
             ),
             Self::ConnectionsPerSecond => text!(
                 "connections_per_second must be between 1 and 10000.",
-                "connections_per_second 必須介於 1 到 10000 之間。"
+                "connections_per_second 必須介於 1 到 10000 之間。",
+                "connections_per_second は 1 から 10000 の間で指定してください。"
             ),
             Self::NoForward => text!(
                 "There is no [[forward]] block. Add one with two lines: \"listen = 8443\", the \
                  port this program listens on, and \"target = 443\", the server's port.",
-                "沒有任何 [[forward]] 區塊。請加上一個，裡面寫兩行：\"listen = 8443\" 是本程式監聽的 port，\"target = 443\" 是伺服器的 port。"
+                "沒有任何 [[forward]] 區塊。請加上一個，裡面寫兩行：\"listen = 8443\" 是本程式監聽的 port，\"target = 443\" 是伺服器的 port。",
+                "[[forward]] ブロックがありません。1 つ追加し、2 行書いてください：\"listen = 8443\" はこのプログラムが待ち受けるポート、\"target = 443\" はサーバーのポートです。"
             ),
             Self::ForwardIncomplete => text!(
                 "A [[forward]] block needs both \"listen\" and \"target\".",
-                "每個 [[forward]] 區塊都要有 \"listen\" 與 \"target\" 兩行。"
+                "每個 [[forward]] 區塊都要有 \"listen\" 與 \"target\" 兩行。",
+                "[[forward]] ブロックには \"listen\" と \"target\" の両方が必要です。"
             ),
             Self::Port(value) => text!(
                 "A [[forward]] block has {}, which is not a port between 1 and 65535.",
                 "有一個 [[forward]] 區塊填了 {}，這不是 1 到 65535 之間的 port。",
+                "[[forward]] ブロックに {} が書かれていますが、1 から 65535 の間のポートではありません。",
                 value
             ),
             Self::SamePort(port) => text!(
                 "A [[forward]] block has {} as both listen and target. This program and the \
                  server cannot listen on the same port.",
                 "有一個 [[forward]] 區塊的 listen 與 target 都是 {}。本程式與伺服器不能監聽同一個 port。",
+                "[[forward]] ブロックの listen と target がどちらも {} です。このプログラムとサーバーは同じポートで待ち受けられません。",
                 port
             ),
             Self::DuplicateListen(port) => text!(
                 "Two [[forward]] blocks have listen = {}. Each needs its own port.",
                 "有兩個 [[forward]] 區塊的 listen 都是 {}。每個區塊要用不同的 port。",
+                "2 つの [[forward]] ブロックの listen がどちらも {} です。ブロックごとに別のポートを使ってください。",
                 port
             ),
         };
@@ -221,6 +237,7 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
         None | Some("auto") => None,
         Some("en") => Some(Language::English),
         Some("zh-tw") => Some(Language::TraditionalChinese),
+        Some("ja") => Some(Language::Japanese),
         Some(_) => return Err(ConfigError::Language(raw.language.unwrap_or_default())),
     };
 
@@ -445,7 +462,7 @@ mod tests {
     /// never looked at, and must work once its two examples are filled in.
     #[test]
     fn templates_need_filling_in_and_then_work() {
-        for template in [TEMPLATE_EN, TEMPLATE_ZH] {
+        for template in [TEMPLATE_EN, TEMPLATE_ZH, TEMPLATE_JA] {
             assert_eq!(parse(template).unwrap_err(), ConfigError::NoTrustedProxies);
             let filled = template
                 .replace(
@@ -462,7 +479,20 @@ mod tests {
     }
 
     #[test]
-    fn every_error_has_text_in_both_languages() {
+    fn a_language_is_read_whatever_its_case() {
+        for (value, language) in [
+            ("en", Language::English),
+            ("zh-TW", Language::TraditionalChinese),
+            ("JA", Language::Japanese),
+            ("ja", Language::Japanese),
+        ] {
+            let config = parse(&format!("language = \"{value}\"\n{MINIMAL}")).unwrap();
+            assert_eq!(config.language, Some(language));
+        }
+    }
+
+    #[test]
+    fn every_error_has_text() {
         let errors = [
             ConfigError::Syntax("x".into()),
             ConfigError::UnknownSetting("x".into()),

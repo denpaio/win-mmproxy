@@ -122,6 +122,15 @@ fn help() -> String {
          win-mmproxy --version       顯示版本\n\n\
          選項：\n  \
          --config <檔案>             設定檔（預設是程式旁邊的 win-mmproxy.toml）",
+        "win-mmproxy {}\n\
+         Windows 上のサーバーにクライアントの実 IP を見せる PROXY protocol ゲートウェイ\n\n\
+         使い方：\n  \
+         win-mmproxy                 このウィンドウで実行します\n  \
+         win-mmproxy install         Windows と一緒に起動するサービスとして登録します\n  \
+         win-mmproxy uninstall       サービスを削除します\n  \
+         win-mmproxy --version       バージョンを表示します\n\n\
+         オプション：\n  \
+         --config <ファイル>         設定ファイル（既定はプログラムと同じフォルダーの win-mmproxy.toml）",
         VERSION
     )
 }
@@ -137,7 +146,11 @@ fn run_in_console(config_path: &Path) -> Result<(), String> {
     let result = load_config(config_path).and_then(|config| {
         run(
             config,
-            text!("Press Ctrl+C to stop.", "按 Ctrl+C 停止。"),
+            text!(
+                "Press Ctrl+C to stop.",
+                "按 Ctrl+C 停止。",
+                "Ctrl+C で停止します。"
+            ),
             || {},
             async {
                 let _ = tokio::signal::ctrl_c().await;
@@ -149,7 +162,11 @@ fn run_in_console(config_path: &Path) -> Result<(), String> {
         if platform::owns_console() {
             println!(
                 "{}",
-                text!("Press Enter to close.", "按 Enter 鍵關閉視窗。")
+                text!(
+                    "Press Enter to close.",
+                    "按 Enter 鍵關閉視窗。",
+                    "Enter キーを押すとウィンドウを閉じます。"
+                )
             );
             let _ = std::io::stdin().read_line(&mut String::new());
         }
@@ -166,17 +183,20 @@ pub fn load_config(path: &Path) -> Result<Config, String> {
             let template = match log::language() {
                 Language::English => config::TEMPLATE_EN,
                 Language::TraditionalChinese => config::TEMPLATE_ZH,
+                Language::Japanese => config::TEMPLATE_JA,
             };
             return Err(match std::fs::write(path, template) {
                 Ok(()) => text!(
                     "No settings file was found, so one was created:\n  {}\nOpen it with Notepad, \
                      fill in trusted_proxies and a [[forward]] block, then start this program again.",
                     "找不到設定檔，已經建立一份：\n  {}\n請用記事本打開它，填好 trusted_proxies 與 [[forward]] 區塊，再重新啟動本程式。",
+                    "設定ファイルが見つからなかったため、作成しました：\n  {}\nメモ帳で開き、trusted_proxies と [[forward]] ブロックを書いてから、このプログラムをもう一度起動してください。",
                     path.display()
                 ),
                 Err(write_error) => text!(
                     "No settings file was found at {}, and one could not be created: {}.",
                     "在 {} 找不到設定檔，也無法建立：{}。",
+                    "{} に設定ファイルが見つからず、作成もできませんでした：{}。",
                     path.display(),
                     write_error
                 ),
@@ -186,6 +206,7 @@ pub fn load_config(path: &Path) -> Result<Config, String> {
             return Err(text!(
                 "Cannot read {}: {}.",
                 "無法讀取 {}：{}。",
+                "{} を読み込めません：{}。",
                 path.display(),
                 error
             ));
@@ -219,6 +240,7 @@ pub fn run(
         say!(
             "win-mmproxy {} starting.",
             "win-mmproxy {} 啟動中。",
+            "win-mmproxy {} を起動しています。",
             VERSION
         );
 
@@ -230,6 +252,7 @@ pub fn run(
                     "Cannot listen on port {}: {}. Is another program, or another copy of this \
                      one, already using it?",
                     "無法監聽 port {}：{}。是不是有其他程式、或本程式的另一份已經佔用它？",
+                    "ポート {} で待ち受けできません：{}。ほかのプログラムか、このプログラムがもう 1 つ起動していて、このポートを使っていませんか？",
                     forward.listen,
                     error
                 )
@@ -250,7 +273,8 @@ pub fn run(
         if ipv4_only {
             say!(
                 "IPv6 is not available on this machine: proxies can connect over IPv4 only.",
-                "這台主機沒有啟用 IPv6：代理伺服器只能用 IPv4 連進來。"
+                "這台主機沒有啟用 IPv6：代理伺服器只能用 IPv4 連進來。",
+                "このマシンでは IPv6 が使えません。プロキシは IPv4 でのみ接続できます。"
             );
         }
 
@@ -263,6 +287,7 @@ pub fn run(
                 say!(
                     "Listening on port {}, forwarding to port {}, IPv6 support on.",
                     "監聽 port {}，轉送到 port {}，已啟用 IPv6 支援。",
+                    "ポート {} で待ち受け、ポート {} に転送します。IPv6 サポートは有効です。",
                     forward.listen,
                     forward.target
                 );
@@ -270,6 +295,7 @@ pub fn run(
                 say!(
                     "Listening on port {}, forwarding to port {}.",
                     "監聽 port {}，轉送到 port {}。",
+                    "ポート {} で待ち受け、ポート {} に転送します。",
                     forward.listen,
                     forward.target
                 );
@@ -283,13 +309,14 @@ pub fn run(
         let running = text!(
             "Running. Accepting PROXY protocol connections from {} trusted source(s).",
             "執行中。接受來自 {} 個信任來源的 PROXY protocol 連線。",
+            "実行中です。信頼する接続元 {} 件からの PROXY protocol 接続を受け付けます。",
             proxy.config().trusted_proxies.len()
         );
         log::write_line(format!("{running} {how_to_stop}").trim_end());
         ready();
 
         stop.await;
-        say!("Stopping.", "正在停止。");
+        say!("Stopping.", "正在停止。", "停止しています。");
         Ok(())
     })
 }
@@ -344,7 +371,8 @@ fn start_translation(_config: &Config, _nat: &Arc<NatTable>) -> Result<(), Strin
     say!(
         "Not running on Windows: connections are relayed, but the server will not see the \
          clients' addresses.",
-        "目前不是在 Windows 上執行：連線會照常轉送，但伺服器看不到用戶端的位址。"
+        "目前不是在 Windows 上執行：連線會照常轉送，但伺服器看不到用戶端的位址。",
+        "Windows 上で実行されていません。接続は中継されますが、サーバーにはクライアントのアドレスが見えません。"
     );
     Ok(())
 }

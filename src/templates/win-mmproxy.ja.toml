@@ -1,0 +1,18 @@
+# win-mmproxy の設定ファイルです。保存したらプログラムを起動し直してください。
+
+# 必須：プロキシが接続してくるアドレスまたはネットワーク。
+# 例：["203.0.113.10", "198.51.100.0/24"]
+trusted_proxies = []
+
+# language = "auto"               # "auto"、"en"、"zh-TW"、"ja" のいずれか
+# ipv6_fallback = "100.64.0.0/10" # IPv6 サポートが無効のとき、IPv6 クライアントに使う fallback アドレスの範囲
+# log_connections = true          # 接続ごとに 1 行記録します
+# header_timeout_seconds = 5      # PROXY protocol ヘッダーを待つ秒数
+# connections_per_second = 250    # サーバーの接続受け付けが遅い場合は下げてください
+
+# サーバーのポートごとに 1 ブロック。ファイルの最後に置いてください。
+# 次の 3 行の先頭の "#" を消し、2 つのポートを書き換えてください。
+# [[forward]]
+# listen = 8443   # プロキシが接続してくるポート
+# target = 443    # サーバーのポート
+# ipv6_support = true   # サーバーが IPv6 接続を受け付ける場合だけ加えてください

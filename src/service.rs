@@ -126,6 +126,7 @@ pub fn install(config_path: &std::path::Path) -> Result<(), String> {
                 "Cannot install the service: {}. If it is already installed, run \"win-mmproxy \
                  uninstall\" first.",
                 "無法安裝服務：{}。如果已經安裝過，請先執行「win-mmproxy uninstall」。",
+                "サービスを登録できません：{}。すでに登録されている場合は、先に「win-mmproxy uninstall」を実行してください。",
                 describe(&e)
             )
         })?;
@@ -153,6 +154,7 @@ pub fn install(config_path: &std::path::Path) -> Result<(), String> {
             "The service is installed but did not start: {}. See win-mmproxy.log next to the \
              program.",
             "服務已安裝但沒有啟動成功：{}。請看程式旁邊的 win-mmproxy.log。",
+            "サービスは登録されましたが、起動しませんでした：{}。プログラムと同じフォルダーの win-mmproxy.log を確認してください。",
             detail
         )
     };
@@ -170,7 +172,8 @@ pub fn install(config_path: &std::path::Path) -> Result<(), String> {
             Ok(_) => {
                 return Err(not_started(text!(
                     "it stopped while starting",
-                    "它在啟動過程中停止了"
+                    "它在啟動過程中停止了",
+                    "起動の途中で停止しました"
                 )));
             }
             Err(e) => return Err(not_started(describe(&e))),
@@ -180,6 +183,7 @@ pub fn install(config_path: &std::path::Path) -> Result<(), String> {
         "Installed and started the \"{}\" service. It starts with Windows and writes to \
          win-mmproxy.log.",
         "已安裝並啟動「{}」服務。它會隨 Windows 開機啟動，記錄寫在 win-mmproxy.log。",
+        "「{}」サービスを登録し、起動しました。Windows と一緒に起動し、win-mmproxy.log に記録します。",
         NAME
     );
     Ok(())
@@ -197,6 +201,7 @@ pub fn uninstall() -> Result<(), String> {
             text!(
                 "The service is not installed ({}).",
                 "服務沒有安裝（{}）。",
+                "サービスは登録されていません（{}）。",
                 describe(&e)
             )
         })?;
@@ -216,7 +221,12 @@ pub fn uninstall() -> Result<(), String> {
         }
     }
     service.delete().map_err(|e| describe(&e))?;
-    say!("Removed the \"{}\" service.", "已移除「{}」服務。", NAME);
+    say!(
+        "Removed the \"{}\" service.",
+        "已移除「{}」服務。",
+        "「{}」サービスを削除しました。",
+        NAME
+    );
     Ok(())
 }
 
@@ -224,6 +234,7 @@ fn manager_error(error: windows_service::Error) -> String {
     text!(
         "Cannot reach the Windows service manager: {}. Run this command as administrator.",
         "無法連上 Windows 服務管理員：{}。請以系統管理員身分執行這個指令。",
+        "Windows のサービス マネージャーに接続できません：{}。このコマンドを管理者として実行してください。",
         describe(&error)
     )
 }

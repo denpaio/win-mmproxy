@@ -1,14 +1,14 @@
-//! Console and file output, in English or Traditional Chinese.
+//! Console and file output, in English, Traditional Chinese or Japanese.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-static CHINESE: AtomicBool = AtomicBool::new(false);
+static LANGUAGE: AtomicU8 = AtomicU8::new(Language::English as u8);
 static LOG_FILE: Mutex<Option<LogFile>> = Mutex::new(None);
 
 /// At this size the log is renamed to [`OLD_LOG_EXTENSION`], replacing the
@@ -48,20 +48,22 @@ impl LogFile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Language {
     English,
     TraditionalChinese,
+    Japanese,
 }
 
 pub fn set_language(language: Language) {
-    CHINESE.store(language == Language::TraditionalChinese, Ordering::Relaxed);
+    LANGUAGE.store(language as u8, Ordering::Relaxed);
 }
 
 pub fn language() -> Language {
-    if CHINESE.load(Ordering::Relaxed) {
-        Language::TraditionalChinese
-    } else {
-        Language::English
+    match LANGUAGE.load(Ordering::Relaxed) {
+        value if value == Language::TraditionalChinese as u8 => Language::TraditionalChinese,
+        value if value == Language::Japanese as u8 => Language::Japanese,
+        _ => Language::English,
     }
 }
 
@@ -122,18 +124,21 @@ pub fn left_out_note(count: u64) -> String {
         crate::text!(
             " ({} more like this were not shown.)",
             "（另有 {} 則同類訊息沒有顯示。）",
+            "（同様のメッセージがほかに {} 件あり、表示していません。）",
             count
         )
     }
 }
 
-/// Picks the English or the Traditional Chinese text by the current language.
+/// Picks the English, Traditional Chinese or Japanese text by the current
+/// language.
 #[macro_export]
 macro_rules! text {
-    ($en:literal, $zh:literal $(, $arg:expr)* $(,)?) => {
+    ($en:literal, $zh:literal, $ja:literal $(, $arg:expr)* $(,)?) => {
         match $crate::log::language() {
             $crate::log::Language::English => format!($en $(, $arg)*),
             $crate::log::Language::TraditionalChinese => format!($zh $(, $arg)*),
+            $crate::log::Language::Japanese => format!($ja $(, $arg)*),
         }
     };
 }

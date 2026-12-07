@@ -102,6 +102,7 @@ impl Proxy {
                 UNTRUSTED,
                 "Refused {} (not in trusted_proxies).",
                 "已拒絕 {}（不在 trusted_proxies 內）。",
+                "{} を拒否しました（trusted_proxies にありません）。",
                 peer_ip
             );
             return;
@@ -119,6 +120,7 @@ impl Proxy {
                     NO_HEADER,
                     "Closed a connection from {}: {}.",
                     "已關閉來自 {} 的連線：{}。",
+                    "{} からの接続を閉じました：{}。",
                     peer_ip,
                     reason
                 );
@@ -130,6 +132,7 @@ impl Proxy {
                     "Closed a connection from {}: no PROXY protocol header arrived in time. Is \
                      PROXY protocol switched on at the proxy?",
                     "已關閉來自 {} 的連線：等不到 PROXY protocol 標頭。代理伺服器有開啟 PROXY protocol 嗎？",
+                    "{} からの接続を閉じました：PROXY protocol ヘッダーが時間内に届きませんでした。プロキシで PROXY protocol は有効になっていますか？",
                     peer_ip
                 );
                 return;
@@ -145,6 +148,7 @@ impl Proxy {
                 "Closed a connection from {}: the header names {} as the client, which no \
                  server could receive packets from.",
                 "已關閉來自 {} 的連線：標頭把 {} 當成用戶端位址，伺服器不可能收到這種來源的封包。",
+                "{} からの接続を閉じました：ヘッダーがクライアントとして {} を示していますが、サーバーがこの送信元からパケットを受け取ることはありません。",
                 peer_ip,
                 named
             );
@@ -157,6 +161,7 @@ impl Proxy {
                 "Closed a connection for port {}: more new connections are waiting than \
                  connections_per_second can hand over in {} seconds.",
                 "已關閉一條往 port {} 的連線：等待中的新連線超過 connections_per_second 在 {} 秒內能交出去的數量。",
+                "ポート {} への接続を閉じました：待機中の新しい接続が、connections_per_second で {} 秒以内に渡せる数を超えています。",
                 forward.target,
                 Pacer::MAX_WAIT.as_secs()
             );
@@ -172,6 +177,7 @@ impl Proxy {
             let Some(local) = local else {
                 say_limited!(
                     UNREACHABLE,
+                    "{}",
                     "{}",
                     "{}",
                     closed_without_ipv4_route(source, peer_ip, forward.listen)
@@ -202,6 +208,7 @@ impl Proxy {
                          server does not accept IPv6 connections on this port, remove \
                          \"ipv6_support = true\" from this [[forward]] block.",
                         "無法用 IPv6 連上伺服器 {}：{}。IPv6 支援暫停 {} 秒。如果伺服器在這個 port 不接受 IPv6 連線，請拿掉這個 [[forward]] 區塊的 \"ipv6_support = true\"。",
+                        "IPv6 でサーバー {} に接続できません：{}。IPv6 サポートを {} 秒間停止します。サーバーがこのポートで IPv6 接続を受け付けない場合は、この [[forward]] ブロックから \"ipv6_support = true\" を削除してください。",
                         target,
                         error,
                         IPV6_SUSPENSION.as_secs()
@@ -214,6 +221,7 @@ impl Proxy {
                         "Cannot reach the server at {}: {}. Is it running and listening on \
                          this address?",
                         "連不上伺服器 {}：{}。它有在執行、而且有監聽這個位址嗎？",
+                        "サーバー {} に接続できません：{}。サーバーは起動していて、このアドレスで待ち受けていますか？",
                         target,
                         error
                     );
@@ -230,6 +238,7 @@ impl Proxy {
                 }) => say!(
                     "{} connected via {} to port {}, forwarded to port {} as fallback {}",
                     "{} 經由 {} 連到 port {}，轉送到 port {}，fallback 為 {}",
+                    "{} が {} 経由でポート {} に接続、ポート {} に転送、fallback は {}",
                     v6,
                     peer_ip,
                     forward.listen,
@@ -239,6 +248,7 @@ impl Proxy {
                 Some(Client { shown, .. }) => say!(
                     "{} connected via {} to port {}, forwarded to port {}",
                     "{} 經由 {} 連到 port {}，轉送到 port {}",
+                    "{} が {} 経由でポート {} に接続、ポート {} に転送",
                     shown,
                     peer_ip,
                     forward.listen,
@@ -293,6 +303,7 @@ impl Proxy {
                 "This machine has no IPv6 route to {}, so the server's answers could not \
                  leave; this connection uses a fallback address instead.",
                 "這台主機沒有通往 {} 的 IPv6 路由，伺服器的回覆送不出去；這條連線改用 fallback 位址。",
+                "このマシンには {} への IPv6 経路がなく、サーバーの応答を送り出せません。この接続には代わりに fallback アドレスを使います。",
                 v6
             );
         }
@@ -338,7 +349,8 @@ impl Proxy {
                         Err(_) => {
                             return Err(io::Error::other(text!(
                                 "no free local port",
-                                "沒有可用的本機 port"
+                                "沒有可用的本機 port",
+                                "空いているローカルポートがありません"
                             )));
                         }
                     }
@@ -434,7 +446,8 @@ async fn read_header(stream: &mut TcpStream) -> Result<(Option<SocketAddr>, Vec<
             Ok(0) => {
                 return Err(text!(
                     "it was closed before a PROXY protocol header arrived",
-                    "對方還沒送出 PROXY protocol 標頭就斷線了"
+                    "對方還沒送出 PROXY protocol 標頭就斷線了",
+                    "PROXY protocol ヘッダーが届く前に切断されました"
                 ));
             }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -493,6 +506,7 @@ fn closed_without_ipv4_route(client: Option<IpAddr>, proxy: IpAddr, listen: u16)
         Some(client) => text!(
             "Closed {} via {} to port {}: this machine has no IPv4 route to forward it over.",
             "已關閉 {} 經由 {} 連到 port {} 的連線：這台主機沒有 IPv4 路由，無法轉送。",
+            "{} が {} 経由でポート {} に接続しましたが、閉じました：このマシンには IPv4 経路がなく、転送できません。",
             client,
             proxy,
             listen
@@ -501,6 +515,7 @@ fn closed_without_ipv4_route(client: Option<IpAddr>, proxy: IpAddr, listen: u16)
             "Closed a connection from {} to port {}: this machine has no IPv4 route to \
              forward it over.",
             "已關閉來自 {} 連到 port {} 的連線：這台主機沒有 IPv4 路由，無法轉送。",
+            "{} からポート {} への接続を閉じました：このマシンには IPv4 経路がなく、転送できません。",
             proxy,
             listen
         ),
@@ -513,13 +528,15 @@ pub fn without_ipv4_route_notice(any_ipv6_support: bool) -> String {
         text!(
             "This machine has no IPv4 route: only IPv6 clients can be served, and only on \
              ports with IPv6 support on.",
-            "這台主機沒有 IPv4 路由：只有 IPv6 用戶端連得進來，而且只限已啟用 IPv6 支援的 port。"
+            "這台主機沒有 IPv4 路由：只有 IPv6 用戶端連得進來，而且只限已啟用 IPv6 支援的 port。",
+            "このマシンには IPv4 経路がありません。接続できるのは IPv6 クライアントだけで、IPv6 サポートを有効にしたポートに限られます。"
         )
     } else {
         text!(
             "This machine has no IPv4 route: no client can be served until a [[forward]] \
              block has \"ipv6_support = true\".",
-            "這台主機沒有 IPv4 路由：要在 [[forward]] 區塊加上 \"ipv6_support = true\"，IPv6 用戶端才連得進來。"
+            "這台主機沒有 IPv4 路由：要在 [[forward]] 區塊加上 \"ipv6_support = true\"，IPv6 用戶端才連得進來。",
+            "このマシンには IPv4 経路がありません。[[forward]] ブロックに \"ipv6_support = true\" を加えるまで、どのクライアントも接続できません。"
         )
     }
 }

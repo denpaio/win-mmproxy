@@ -103,34 +103,41 @@ impl fmt::Display for DivertError {
                 "Cannot load WinDivert.dll (error {}). Keep WinDivert.dll and WinDivert64.sys in \
                  the same folder as win-mmproxy.exe.",
                 "無法載入 WinDivert.dll（錯誤 {}）。請把 WinDivert.dll 與 WinDivert64.sys 放在 win-mmproxy.exe 的同一個資料夾。",
+                "WinDivert.dll を読み込めません（エラー {}）。WinDivert.dll と WinDivert64.sys を win-mmproxy.exe と同じフォルダーに置いてください。",
                 code
             ),
             Self::Open(ERROR_ACCESS_DENIED) => text!(
                 "Windows refused to start packet interception. Run this program as administrator.",
-                "Windows 拒絕啟動封包攔截。請以系統管理員身分執行本程式。"
+                "Windows 拒絕啟動封包攔截。請以系統管理員身分執行本程式。",
+                "Windows がパケットの傍受の開始を拒否しました。このプログラムを管理者として実行してください。"
             ),
             Self::Open(ERROR_FILE_NOT_FOUND) => text!(
                 "WinDivert64.sys was not found. Keep it in the same folder as win-mmproxy.exe.",
-                "找不到 WinDivert64.sys。請把它放在 win-mmproxy.exe 的同一個資料夾。"
+                "找不到 WinDivert64.sys。請把它放在 win-mmproxy.exe 的同一個資料夾。",
+                "WinDivert64.sys が見つかりません。win-mmproxy.exe と同じフォルダーに置いてください。"
             ),
             Self::Open(ERROR_INVALID_IMAGE_HASH) => text!(
                 "Windows rejected the signature of WinDivert64.sys. Use the file from the official \
                  WinDivert release, unmodified.",
-                "Windows 不接受 WinDivert64.sys 的簽章。請使用 WinDivert 官方發行的原始檔案。"
+                "Windows 不接受 WinDivert64.sys 的簽章。請使用 WinDivert 官方發行的原始檔案。",
+                "Windows が WinDivert64.sys の署名を受け付けませんでした。WinDivert の公式リリースのファイルを、変更せずに使ってください。"
             ),
             Self::Open(ERROR_DRIVER_BLOCKED) => text!(
                 "The WinDivert driver was blocked from loading, usually by security software. Allow \
                  WinDivert64.sys there and start again.",
-                "WinDivert 驅動程式被擋下無法載入，通常是防毒或安全軟體所致。請在該軟體中允許 WinDivert64.sys 後再啟動。"
+                "WinDivert 驅動程式被擋下無法載入，通常是防毒或安全軟體所致。請在該軟體中允許 WinDivert64.sys 後再啟動。",
+                "WinDivert ドライバーの読み込みがブロックされました。多くはセキュリティ ソフトによるものです。そのソフトで WinDivert64.sys を許可してから、もう一度起動してください。"
             ),
             Self::Open(EPT_S_NOT_REGISTERED) => text!(
                 "The Base Filtering Engine service is not running. Start it in Windows Services and \
                  try again.",
-                "Base Filtering Engine 服務沒有執行。請在 Windows 的「服務」中啟動它後再試。"
+                "Base Filtering Engine 服務沒有執行。請在 Windows 的「服務」中啟動它後再試。",
+                "Base Filtering Engine サービスが実行されていません。Windows の「サービス」で開始してから、もう一度お試しください。"
             ),
             Self::Open(code) => text!(
                 "Cannot start packet interception (WinDivert error {}).",
                 "無法啟動封包攔截（WinDivert 錯誤 {}）。",
+                "パケットの傍受を開始できません（WinDivert エラー {}）。",
                 code
             ),
         };
@@ -290,6 +297,7 @@ fn run(diverter: Diverter, nat: &NatTable) {
                 crate::say!(
                     "Windows refused to pass a packet on (WinDivert error {}); {} refused so far.",
                     "Windows 拒絕放行一個封包（WinDivert 錯誤 {}）；累計 {} 次。",
+                    "Windows がパケットの送出を拒否しました（WinDivert エラー {}）。これまでに {} 回拒否されています。",
                     code,
                     send_failures + 1
                 );

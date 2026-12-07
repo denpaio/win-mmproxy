@@ -50,43 +50,53 @@ impl fmt::Display for Reason {
         let message = match self {
             Self::NotAHeader => text!(
                 "it did not start with a PROXY protocol header",
-                "開頭不是 PROXY protocol 標頭"
+                "開頭不是 PROXY protocol 標頭",
+                "先頭が PROXY protocol ヘッダーではありませんでした"
             ),
             Self::V1NoLineEnding => text!(
                 "its version 1 header has no line ending",
-                "第 1 版標頭沒有換行結尾"
+                "第 1 版標頭沒有換行結尾",
+                "バージョン 1 のヘッダーに行末がありません"
             ),
             Self::V1NotAscii => text!(
                 "its version 1 header is not plain text",
-                "第 1 版標頭不是純文字"
+                "第 1 版標頭不是純文字",
+                "バージョン 1 のヘッダーがプレーン テキストではありません"
             ),
             Self::V1FieldCount => text!(
                 "its version 1 header has the wrong number of fields",
-                "第 1 版標頭的欄位數不對"
+                "第 1 版標頭的欄位數不對",
+                "バージョン 1 のヘッダーのフィールド数が正しくありません"
             ),
             Self::V1UnknownProtocol => text!(
                 "its version 1 header names an unknown protocol",
-                "第 1 版標頭的協定名稱無法辨識"
+                "第 1 版標頭的協定名稱無法辨識",
+                "バージョン 1 のヘッダーが示すプロトコルを認識できません"
             ),
             Self::V1SourceAddress => text!(
                 "its version 1 header has a malformed source address",
-                "第 1 版標頭的來源位址格式有誤"
+                "第 1 版標頭的來源位址格式有誤",
+                "バージョン 1 のヘッダーの送信元アドレスの形式が正しくありません"
             ),
             Self::V2VersionNumber => text!(
                 "its header carries the version 2 signature with a different version number",
-                "標頭帶著第 2 版的簽章，版本號卻不是 2"
+                "標頭帶著第 2 版的簽章，版本號卻不是 2",
+                "ヘッダーにバージョン 2 のシグネチャがありますが、バージョン番号が 2 ではありません"
             ),
             Self::V2TooLarge => text!(
                 "its version 2 header is larger than win-mmproxy accepts",
-                "第 2 版標頭超過 win-mmproxy 接受的大小"
+                "第 2 版標頭超過 win-mmproxy 接受的大小",
+                "バージョン 2 のヘッダーが win-mmproxy の受け付ける大きさを超えています"
             ),
             Self::V2TooShort => text!(
                 "its version 2 header is too short for its address family",
-                "第 2 版標頭的長度不足以容納它宣告的位址"
+                "第 2 版標頭的長度不足以容納它宣告的位址",
+                "バージョン 2 のヘッダーが、示しているアドレスの種類に対して短すぎます"
             ),
             Self::V2UnknownCommand => text!(
                 "its version 2 header has an unknown command",
-                "第 2 版標頭的指令無法辨識"
+                "第 2 版標頭的指令無法辨識",
+                "バージョン 2 のヘッダーのコマンドを認識できません"
             ),
         };
         f.write_str(&message)

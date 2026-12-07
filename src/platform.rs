@@ -42,10 +42,11 @@ pub fn system_language() -> Language {
     use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
     const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
     const LANG_CHINESE: u16 = 0x04;
-    if unsafe { GetUserDefaultUILanguage() } & PRIMARY_LANGUAGE_MASK == LANG_CHINESE {
-        Language::TraditionalChinese
-    } else {
-        Language::English
+    const LANG_JAPANESE: u16 = 0x11;
+    match unsafe { GetUserDefaultUILanguage() } & PRIMARY_LANGUAGE_MASK {
+        LANG_CHINESE => Language::TraditionalChinese,
+        LANG_JAPANESE => Language::Japanese,
+        _ => Language::English,
     }
 }
 
@@ -53,6 +54,7 @@ pub fn system_language() -> Language {
 pub fn system_language() -> Language {
     match std::env::var("LANG") {
         Ok(lang) if lang.starts_with("zh") => Language::TraditionalChinese,
+        Ok(lang) if lang.starts_with("ja") => Language::Japanese,
         _ => Language::English,
     }
 }

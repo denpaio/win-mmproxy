@@ -26,7 +26,7 @@ sockets: see [How it works](#how-it-works).
 - Administrator rights. Windows asks for them when the program starts.
 - `WinDivert.dll` and `WinDivert64.sys` from
   [WinDivert 2.2.2](https://github.com/basil00/WinDivert/releases/tag/v2.2.2),
-  in the same folder as `win-mmproxy.exe`. A release already contains them.
+  in the same folder as `win-mmproxy.exe`.
 - A server on the same machine that listens on all addresses (`0.0.0.0`)
   or on the machine's own address, not only on `127.0.0.1`.
 - An IPv4 route on the machine. On a machine with IPv6 only, the program
@@ -40,28 +40,30 @@ A walkthrough of these steps with screenshots, written for
 <https://network.denpa.io/guides/proxy-protocol/windows>, in English, Japanese
 and Traditional Chinese.
 
-1. Download `win-mmproxy-x64.zip` from
+1. Download the program from
    [Releases](https://github.com/denpaio/win-mmproxy/releases) and unpack it
-   to a folder that stays put, such as `C:\win-mmproxy`. The program is not
-   code-signed yet, so Windows asks before running it the first time.
-2. Double-click `win-mmproxy.exe`. The first run creates `win-mmproxy.toml`
-   beside it and stops.
-3. Open `win-mmproxy.toml` in Notepad and fill in two things:
+   to a folder that stays put, such as `C:\win-mmproxy`.
+2. Open `win-mmproxy.toml` in Notepad and set the two ports:
 
    ```toml
    # The addresses your proxy connects from.
-   trusted_proxies = ["203.0.113.10"]
+   trusted_proxies = ["103.123.128.0/22", "2403:a2c0::/32", "139.99.88.170"]
 
    [[forward]]
-   listen = 8443   # the port win-mmproxy listens on
+   listen = 8443   # the port your proxy connects to
    target = 443    # the server's port
    ```
 
-4. Start `win-mmproxy.exe` again and leave the window open.
-5. Point the proxy at the listening port (`8443` above) with the PROXY
+3. Double-click `win-mmproxy.exe` and leave the window open. The program is
+   not code-signed yet, so Windows asks before running it the first time.
+4. Point the proxy at the listening port (`8443` above) with the PROXY
    protocol switched on, version 1 or 2.
 
-While it runs, the window shows what is happening. Addresses here are examples:
+Started with no `win-mmproxy.toml` beside it, the program writes one with an
+empty `trusted_proxies` and stops, for you to fill in.
+
+While it runs, the window shows what is happening. Addresses and ports here are
+examples:
 
 ```
 [2026-12-05 02:14:24] win-mmproxy 0.1.0 starting.
@@ -80,13 +82,18 @@ Only the listening port needs to be reachable from outside. Stop forwarding the
 server's own port on your router: a client that connects to it directly
 bypasses the proxy.
 
+### Upgrading
+
+Replace `win-mmproxy.exe` with the new one and start it again. Your
+`win-mmproxy.toml` stays as it is.
+
 ## Settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `trusted_proxies` | none, required | Addresses or networks allowed to connect. Anyone else is dropped before a byte is read. |
 | `[[forward]]` | none, required | One block per target port: `listen`, the port win-mmproxy listens on, and `target`, the server's port. Add `ipv6_support = true` for a server that accepts IPv6; see below. |
-| `language` | `"auto"` | `"auto"` follows Windows; `"en"` or `"zh-TW"` to choose. |
+| `language` | `"auto"` | `"auto"` follows Windows; `"en"`, `"zh-Hant"` or `"ja"` to choose. |
 | `ipv6_fallback` | `"100.64.0.0/10"` | Where IPv6 clients are mapped; see below. |
 | `header_timeout_seconds` | `5` | How long to wait for the PROXY protocol header. |
 | `log_connections` | `true` | Log one line per connection. |
@@ -247,5 +254,5 @@ Cross-compiling from macOS or Linux needs the MinGW-w64 linker
 MIT; see [LICENSE](LICENSE). The source is at
 <https://github.com/denpaio/win-mmproxy>.
 
-WinDivert, which a release ships alongside the program, is a separate work
+WinDivert, which the program runs with, is a separate work
 under its own license (LGPLv3 or GPLv2); see <https://reqrypt.org/windivert.html>.

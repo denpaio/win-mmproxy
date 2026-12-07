@@ -4,7 +4,7 @@
 # 例：["203.0.113.10", "198.51.100.0/24"]
 trusted_proxies = []
 
-# language = "auto"               # "auto"、"en"、"zh-TW"、"ja" のいずれか
+# language = "auto"               # "auto"、"en"、"zh-Hant"、"ja" のいずれか
 # ipv6_fallback = "100.64.0.0/10" # IPv6 サポートが無効のとき、IPv6 クライアントに使う fallback アドレスの範囲
 # log_connections = true          # 接続ごとに 1 行記録します
 # header_timeout_seconds = 5      # PROXY protocol ヘッダーを待つ秒数

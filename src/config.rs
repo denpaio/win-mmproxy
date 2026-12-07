@@ -10,7 +10,7 @@ use crate::text;
 
 pub const FILE_NAME: &str = "win-mmproxy.toml";
 pub const TEMPLATE_EN: &str = include_str!("templates/win-mmproxy.en.toml");
-pub const TEMPLATE_ZH: &str = include_str!("templates/win-mmproxy.zh-TW.toml");
+pub const TEMPLATE_ZH: &str = include_str!("templates/win-mmproxy.zh-Hant.toml");
 pub const TEMPLATE_JA: &str = include_str!("templates/win-mmproxy.ja.toml");
 
 /// Carrier-grade NAT space: no client reaches a server from it over the
@@ -121,9 +121,9 @@ impl fmt::Display for ConfigError {
                 name
             ),
             Self::Language(value) => text!(
-                "language = \"{}\" is not supported. Use \"auto\", \"en\", \"zh-TW\" or \"ja\".",
-                "language = \"{}\" 不支援，請填 \"auto\"、\"en\"、\"zh-TW\" 或 \"ja\"。",
-                "language = \"{}\" には対応していません。\"auto\"、\"en\"、\"zh-TW\"、\"ja\" のいずれかを指定してください。",
+                "language = \"{}\" is not supported. Use \"auto\", \"en\", \"zh-Hant\" or \"ja\".",
+                "language = \"{}\" 不支援，請填 \"auto\"、\"en\"、\"zh-Hant\" 或 \"ja\"。",
+                "language = \"{}\" には対応していません。\"auto\"、\"en\"、\"zh-Hant\"、\"ja\" のいずれかを指定してください。",
                 value
             ),
             Self::NoTrustedProxies => text!(
@@ -236,7 +236,7 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
     {
         None | Some("auto") => None,
         Some("en") => Some(Language::English),
-        Some("zh-tw") => Some(Language::TraditionalChinese),
+        Some("zh-hant") => Some(Language::TraditionalChinese),
         Some("ja") => Some(Language::Japanese),
         Some(_) => return Err(ConfigError::Language(raw.language.unwrap_or_default())),
     };
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn every_setting_is_read() {
         let config = parse(
-            "language = \"zh-TW\"\n\
+            "language = \"zh-Hant\"\n\
              trusted_proxies = [\"203.0.113.7\", \"2001:db8::/32\"]\n\
              ipv6_fallback = \"198.18.0.0/15\"\n\
              header_timeout_seconds = 10\n\
@@ -396,6 +396,12 @@ mod tests {
         assert_eq!(
             with("language = \"fr\"", good),
             ConfigError::Language("fr".into())
+        );
+        // Traditional Chinese is named by its script alone; the region tag
+        // is not a second spelling of it.
+        assert_eq!(
+            with("language = \"zh-TW\"", good),
+            ConfigError::Language("zh-TW".into())
         );
         assert_eq!(
             with("ipv6_fallback = \"100.64.0.1/32\"", good),
@@ -482,7 +488,7 @@ mod tests {
     fn a_language_is_read_whatever_its_case() {
         for (value, language) in [
             ("en", Language::English),
-            ("zh-TW", Language::TraditionalChinese),
+            ("zh-Hant", Language::TraditionalChinese),
             ("JA", Language::Japanese),
             ("ja", Language::Japanese),
         ] {

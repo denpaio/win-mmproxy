@@ -35,6 +35,11 @@ sockets: see [How it works](#how-it-works).
 
 ## Quick start
 
+A walkthrough of these steps with screenshots, written for
+[Denpa Network](https://network.denpa.io/) lines, is at
+<https://network.denpa.io/guides/proxy-protocol/windows>, in English, Japanese
+and Traditional Chinese.
+
 1. Download `win-mmproxy-x64.zip` from
    [Releases](https://github.com/denpaio/win-mmproxy/releases) and unpack it
    to a folder that stays put, such as `C:\win-mmproxy`. The program is not

@@ -11,8 +11,7 @@ trusted_proxies = []
 # connections_per_second = 250    # 伺服器接受連線較慢時請調低
 
 # 每個伺服器 port 一個區塊，請放在檔案最後面。
-# 刪掉下面三行開頭的 "#"，再把兩個 port 改成你的。
-# [[forward]]
-# listen = 8443   # 代理伺服器連進來的 port
-# target = 443    # 伺服器的 port
+[[forward]]
+listen = 8443   # 代理伺服器連進來的 port
+target = 443    # 伺服器的 port
 # ipv6_support = true   # 伺服器有接受 IPv6 連線才加這一行

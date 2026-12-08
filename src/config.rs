@@ -465,19 +465,15 @@ mod tests {
     }
 
     /// A template must be refused as shipped, so nobody runs with settings they
-    /// never looked at, and must work once its two examples are filled in.
+    /// never looked at, and must work once its trusted sources are filled in.
     #[test]
     fn templates_need_filling_in_and_then_work() {
         for template in [TEMPLATE_EN, TEMPLATE_ZH, TEMPLATE_JA] {
             assert_eq!(parse(template).unwrap_err(), ConfigError::NoTrustedProxies);
-            let filled = template
-                .replace(
-                    "trusted_proxies = []",
-                    "trusted_proxies = [\"203.0.113.0/24\"]",
-                )
-                .replace("# [[forward]]", "[[forward]]")
-                .replace("# listen = 8443", "listen = 8443")
-                .replace("# target = 443", "target = 443");
+            let filled = template.replace(
+                "trusted_proxies = []",
+                "trusted_proxies = [\"203.0.113.0/24\"]",
+            );
             assert_ne!(filled, template);
             let config = parse(&filled).unwrap();
             assert_eq!(config.forwards.len(), 1);

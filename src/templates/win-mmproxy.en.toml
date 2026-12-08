@@ -11,8 +11,7 @@ trusted_proxies = []
 # connections_per_second = 250    # lower it for a server that accepts connections slowly
 
 # One block per target port, kept at the end of the file.
-# Remove the "#" from the next three lines and set the two ports.
-# [[forward]]
-# listen = 8443   # the port your proxy connects to
-# target = 443    # the server's port
+[[forward]]
+listen = 8443   # the port your proxy connects to
+target = 443    # the server's port
 # ipv6_support = true   # add only if the server accepts IPv6 connections

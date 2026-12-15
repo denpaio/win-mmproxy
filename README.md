@@ -2,6 +2,10 @@
 
 A PROXY protocol gateway for Windows that preserves the real client IP.
 
+**Download:** [Releases](https://github.com/denpaio/win-mmproxy/releases).
+The program runs as soon as it is unpacked, with nothing to install or
+compile; [Quick start](#quick-start) has the steps.
+
 A TCP server behind a load balancer or a DDoS protection service sees every
 connection come from the proxy, so per-address limits, bans and logs stop
 working. The [PROXY protocol](https://www.haproxy.org/download/3.2/doc/proxy-protocol.txt)
@@ -40,8 +44,7 @@ A walkthrough of these steps with screenshots, written for
 <https://network.denpa.io/guides/proxy-protocol/windows>, in English, Japanese
 and Traditional Chinese.
 
-1. Download the program from
-   [Releases](https://github.com/denpaio/win-mmproxy/releases) and unpack it
+1. Download the program (the link is at the top of this page) and unpack it
    to a folder that stays put, such as `C:\win-mmproxy`.
 2. Open `win-mmproxy.toml` in Notepad and set the two ports:
 

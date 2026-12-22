@@ -207,11 +207,14 @@ still travel through win-mmproxy and the proxy.
 When the program first starts in a window, Windows Firewall may ask whether
 to let it accept connections. Allow it. If the question is cancelled or left
 unanswered, Windows keeps rules that block the program and does not ask
-again; the program says so in its window. A program started as a service is
-not asked at all, and with no rule that allows it, connections do not get
-through either.
+again; the program says so in its window.
 
-In both cases, run these from an administrator Command Prompt in the
+Windows does not always ask: it did not on Windows Server 2025, and it never
+asks a program started as a service. With no rule that allows the program,
+connections do not get through, and there is no blocking rule for the
+program to warn about.
+
+In either case, run these from an administrator Command Prompt in the
 program's folder. No restart is needed:
 
 ```
@@ -263,6 +266,13 @@ protection on:
   has Chinese characters and a space.
 - On Windows 10 Home: a block rule for another kind of network, or a
   firewall that is switched off, brings no warning.
+
+Version 0.1.1 on Windows Server 2025 (10.0.26100) on Google Cloud, Windows
+Firewall and Microsoft Defender real-time protection on: with no firewall
+rule for the program, connections did not arrive and the program gave no
+warning; once the two commands under [Windows Firewall](#windows-firewall)
+were run, the server saw the client's address with PROXY protocol version 1
+and 2, started as a program and as a service.
 
 Not tested with memory integrity on.
 

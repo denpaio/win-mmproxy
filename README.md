@@ -19,10 +19,11 @@ It does the job [mmproxy](https://github.com/cloudflare/mmproxy) and
 no code with them and works differently, because Windows has no transparent
 sockets: see [How it works](#how-it-works).
 
-> **Status: early.** Tested on Windows Server 2019 and Windows Server 2025
-> with Windows Firewall and Microsoft Defender on, against a test server; see
-> [Tested](#tested). Not yet run in front of real clients, on Windows 10 or 11,
-> or with third-party security software.
+> **Status.** Tested on Windows Server 2019 and 2025, and on Windows 10 Home
+> and Windows 11 Home as virtual machines, with Windows Firewall and Microsoft
+> Defender on, against a test server; see [Tested](#tested). Not yet run in
+> front of real clients, on home hardware, or with third-party security
+> software.
 
 ## Requirements
 
@@ -58,7 +59,8 @@ and Traditional Chinese.
    ```
 
 3. Double-click `win-mmproxy.exe` and leave the window open. The program is
-   not code-signed yet, so Windows asks before running it the first time.
+   not code-signed yet, so Windows asks before running it the first time. If
+   Windows Firewall asks whether to let it accept connections, allow it.
 4. Point the proxy at the listening port (`8443` above) with the PROXY
    protocol switched on, version 1 or 2.
 
@@ -202,11 +204,29 @@ still travel through win-mmproxy and the proxy.
 
 ## Windows Firewall
 
-Windows Firewall sees the client's address arrive at the server's port, as
-it would without a proxy. Keep the inbound rule that allows the server's
-port, and add one for the listening port. Only the listening port should be
-reachable from the internet; keeping the server's own port closed to the
-outside is the job of the router or the cloud firewall.
+When the program first starts in a window, Windows Firewall may ask whether
+to let it accept connections. Allow it. If the question is cancelled or left
+unanswered, Windows keeps rules that block the program and does not ask
+again; the program says so in its window. A program started as a service is
+not asked at all, and with no rule that allows it, connections do not get
+through either.
+
+In both cases, run these from an administrator Command Prompt in the
+program's folder. No restart is needed:
+
+```
+netsh advfirewall firewall delete rule name=all dir=in program="%cd%\win-mmproxy.exe"
+```
+
+```
+netsh advfirewall firewall add rule name="win-mmproxy" dir=in action=allow program="%cd%\win-mmproxy.exe"
+```
+
+Windows Firewall also sees the client's address arrive at the server's port,
+as it would without a proxy: keep the inbound rule that allows the server's
+port. Only the listening port should be reachable from the internet; keeping
+the server's own port closed to the outside is the job of the router or the
+cloud firewall.
 
 ## Tested
 
@@ -230,6 +250,21 @@ protection on, HAProxy 3.0 as the proxy:
   roughly 100 Mbit/s.
 - As a service: starts with Windows, comes back within seconds of being killed,
   and leaves the network as it was once removed.
+
+On Windows 10 Home 22H2 (10.0.19045) and Windows 11 Home (10.0.26300), as
+virtual machines with Windows Firewall and Microsoft Defender real-time
+protection on:
+
+- On both: the server sees the client's address with PROXY protocol version
+  1 and 2; the service starts with Windows; the firewall warning appears
+  when Windows Firewall's question is cancelled or left unanswered, and
+  clears once the program is allowed.
+- On Windows 11 Home: started from a downloaded zip, in a folder whose path
+  has Chinese characters and a space.
+- On Windows 10 Home: a block rule for another kind of network, or a
+  firewall that is switched off, brings no warning.
+
+Not tested with memory integrity on.
 
 ## Limitations
 

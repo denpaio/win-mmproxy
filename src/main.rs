@@ -2,6 +2,9 @@ mod cidr;
 mod config;
 #[cfg(windows)]
 mod divert;
+// Only Windows has the firewall it reads; elsewhere the tests alone use it.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod firewall;
 mod log;
 mod nat;
 mod platform;
@@ -244,6 +247,11 @@ pub fn run(
             VERSION
         );
 
+        // Read before listening: that is what makes Windows ask about the
+        // program and write new rules.
+        #[cfg(windows)]
+        let firewall_blocked_at_start = firewall_blocks().unwrap_or(false);
+
         let mut listeners = Vec::new();
         let mut ipv4_only = false;
         for forward in &config.forwards {
@@ -314,11 +322,80 @@ pub fn run(
         );
         log::write_line(format!("{running} {how_to_stop}").trim_end());
         ready();
+        #[cfg(windows)]
+        tokio::spawn(watch_firewall(firewall_blocked_at_start));
 
         stop.await;
         say!("Stopping.", "正在停止。", "停止しています。");
         Ok(())
     })
+}
+
+/// How often the firewall's rules are read again.
+#[cfg(windows)]
+const FIREWALL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a block that appeared after start-up may last before it is
+/// reported. Windows writes its blocking rules the moment it asks whether to
+/// let the program accept connections, and replaces them once the answer is to
+/// allow it: a warning printed while that question is still on the screen
+/// would alarm someone about to answer it.
+#[cfg(windows)]
+const FIREWALL_ANSWER_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether Windows Firewall has a rule that blocks this program. `None` when
+/// the rules cannot be read.
+#[cfg(windows)]
+fn firewall_blocks() -> Option<bool> {
+    let program = std::env::current_exe().ok()?;
+    let profiles = firewall::filtered_profiles()?;
+    let rules = firewall::stored_rules()?;
+    let verdict = firewall::verdict(
+        rules.iter().map(String::as_str),
+        &program.to_string_lossy(),
+        profiles,
+    );
+    Some(verdict == firewall::Verdict::Blocked)
+}
+
+/// Says when Windows Firewall blocks the program, and when it stops.
+/// `blocked_at_start` is what the rules said before the program listened: a
+/// block already there is left over from an earlier run, so no question is
+/// pending and it is reported at once.
+#[cfg(windows)]
+async fn watch_firewall(blocked_at_start: bool) {
+    let mut report_at = blocked_at_start.then(tokio::time::Instant::now);
+    let mut reported = false;
+    let mut interval = tokio::time::interval(FIREWALL_CHECK_INTERVAL);
+    loop {
+        interval.tick().await;
+        let Some(blocked) = firewall_blocks() else {
+            return;
+        };
+        if !blocked {
+            if reported {
+                say!(
+                    "Windows Firewall no longer blocks win-mmproxy.",
+                    "Windows 防火牆已不再封鎖 win-mmproxy。",
+                    "Windows ファイアウォールは win-mmproxy をブロックしなくなりました。"
+                );
+            }
+            report_at = None;
+            reported = false;
+            continue;
+        }
+        let due =
+            *report_at.get_or_insert_with(|| tokio::time::Instant::now() + FIREWALL_ANSWER_TIME);
+        if !reported && tokio::time::Instant::now() >= due {
+            say!(
+                "Windows Firewall is blocking win-mmproxy, so no connection can reach it. Allow \
+                 win-mmproxy in Windows Firewall.",
+                "Windows 防火牆正在封鎖 win-mmproxy，所有連線都進不來。請在 Windows 防火牆允許 win-mmproxy。",
+                "Windows ファイアウォールが win-mmproxy をブロックしているため、接続が届きません。Windows ファイアウォールで win-mmproxy を許可してください。"
+            );
+            reported = true;
+        }
+    }
 }
 
 /// How many connections may wait to be accepted. The default of 128 is fewer

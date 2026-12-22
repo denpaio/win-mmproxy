@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # mise.toml holds the one pin of the Rust version.
+      - name: Install Rust and the MinGW-w64 linker
+        run: |
+          version="$(sed -n 's/^rust = "\(.*\)"$/\1/p' mise.toml)"
+          rustup toolchain install "${version}" --profile minimal \
+            --component clippy,rustfmt --target x86_64-pc-windows-gnu
+          rustup default "${version}"
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # The code under cfg(windows) is compiled only for this target.
+      - run: cargo clippy --locked --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo build --locked --release --target x86_64-pc-windows-gnu
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win-mmproxy
+          path: target/x86_64-pc-windows-gnu/release/win-mmproxy.exe
+          if-no-files-found: error

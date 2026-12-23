@@ -4,6 +4,8 @@ A PROXY protocol gateway for Windows that preserves the real client IP: what
 [mmproxy](https://github.com/cloudflare/mmproxy) does on Linux, for a server
 on Windows.
 
+![A client connects to a proxy, and the proxy to win-mmproxy on a Windows machine, sending the client's address with the PROXY protocol. win-mmproxy hands the connection to the server on the same machine, which sees the client's address, with no change to the server.](docs/flow.svg)
+
 **Download:** [Releases](https://github.com/denpaio/win-mmproxy/releases).
 The program runs as soon as it is unpacked, with nothing to install or
 compile; [Quick start](#quick-start) has the steps.
@@ -69,6 +71,8 @@ empty `trusted_proxies` and stops, for you to fill in.
 
 While it runs, the window shows what is happening. Addresses and ports here are
 examples:
+
+![The win-mmproxy window on Windows: the program starts, two clients connect through the proxy, a connection with no PROXY protocol header is closed and an untrusted address is refused.](docs/running.png)
 
 ```
 [2026-12-05 02:14:24] win-mmproxy 0.1.1 starting.

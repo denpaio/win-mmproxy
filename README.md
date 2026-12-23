@@ -1,9 +1,8 @@
 # win-mmproxy
 
 A PROXY protocol gateway for Windows that preserves the real client IP: what
-[mmproxy](https://github.com/cloudflare/mmproxy) and
-[go-mmproxy](https://github.com/path-network/go-mmproxy) do on Linux, for a
-server on Windows.
+[mmproxy](https://github.com/cloudflare/mmproxy) does on Linux, for a server
+on Windows.
 
 **Download:** [Releases](https://github.com/denpaio/win-mmproxy/releases).
 The program runs as soon as it is unpacked, with nothing to install or
@@ -17,7 +16,7 @@ it, and many, game servers above all, do not. win-mmproxy sits next to such a
 server on Windows, reads the header for it, and hands over the connection so
 that the server sees the client's own address, with no change to the server.
 
-It shares no code with mmproxy or go-mmproxy and works differently, because
+It shares no code with mmproxy and works differently, because
 Windows has no transparent sockets: see [How it works](#how-it-works).
 
 > **Status.** Tested on Windows Server 2019 and 2025, and on Windows 10 Home

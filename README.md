@@ -1,6 +1,9 @@
 # win-mmproxy
 
-A PROXY protocol gateway for Windows that preserves the real client IP.
+A PROXY protocol gateway for Windows that preserves the real client IP: what
+[mmproxy](https://github.com/cloudflare/mmproxy) and
+[go-mmproxy](https://github.com/path-network/go-mmproxy) do on Linux, for a
+server on Windows.
 
 **Download:** [Releases](https://github.com/denpaio/win-mmproxy/releases).
 The program runs as soon as it is unpacked, with nothing to install or
@@ -14,10 +17,8 @@ it, and many, game servers above all, do not. win-mmproxy sits next to such a
 server on Windows, reads the header for it, and hands over the connection so
 that the server sees the client's own address, with no change to the server.
 
-It does the job [mmproxy](https://github.com/cloudflare/mmproxy) and
-[go-mmproxy](https://github.com/path-network/go-mmproxy) do on Linux. It shares
-no code with them and works differently, because Windows has no transparent
-sockets: see [How it works](#how-it-works).
+It shares no code with mmproxy or go-mmproxy and works differently, because
+Windows has no transparent sockets: see [How it works](#how-it-works).
 
 > **Status.** Tested on Windows Server 2019 and 2025, and on Windows 10 Home
 > and Windows 11 Home as virtual machines, with Windows Firewall and Microsoft
@@ -71,7 +72,7 @@ While it runs, the window shows what is happening. Addresses and ports here are
 examples:
 
 ```
-[2026-12-05 02:14:24] win-mmproxy 0.1.0 starting.
+[2026-12-05 02:14:24] win-mmproxy 0.1.1 starting.
 [2026-12-05 02:14:24] Listening on port 8443, forwarding to port 443.
 [2026-12-05 02:14:24] Running. Accepting PROXY protocol connections from 1 trusted source(s). Press Ctrl+C to stop.
 [2026-12-05 02:14:31] 198.51.100.24 connected via 203.0.113.10 to port 8443, forwarded to port 443
@@ -249,8 +250,8 @@ protection on, HAProxy 3.0 as the proxy:
   clients arrived as they do through a proxy connecting over IPv4.
 - 500 MB echoed through one connection intact, at 120 to 140 Mbit/s each way.
   A direct connection between the same machines managed 380 Mbit/s: every
-  packet passes through this program twice, so it is the bottleneck above
-  roughly 100 Mbit/s.
+  packet passes through this program twice, which set the ceiling for one
+  connection on these two-core machines.
 - As a service: starts with Windows, comes back within seconds of being killed,
   and leaves the network as it was once removed.
 

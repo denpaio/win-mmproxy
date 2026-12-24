@@ -60,10 +60,10 @@ fn service_main(_arguments: Vec<OsString>) {
             },
             exit_code: ServiceExitCode::Win32(exit_code),
             checkpoint: 0,
-            wait_hint: if state == ServiceState::StartPending {
-                START_WAIT
-            } else {
-                Duration::default()
+            wait_hint: match state {
+                ServiceState::StartPending => START_WAIT,
+                ServiceState::StopPending => crate::proxy::STOP_WAIT,
+                _ => Duration::default(),
             },
             process_id: None,
         });
@@ -80,6 +80,7 @@ fn service_main(_arguments: Vec<OsString>) {
             || report(ServiceState::Running, 0),
             async {
                 let _ = stop_rx.await;
+                report(ServiceState::StopPending, 0);
             },
         )
     });
@@ -87,6 +88,7 @@ fn service_main(_arguments: Vec<OsString>) {
         Ok(()) => report(ServiceState::Stopped, 0),
         Err(message) => {
             crate::log::write_line(&message);
+            crate::log::flush();
             // A non-zero exit makes the service manager apply the restart policy.
             report(ServiceState::Stopped, 1);
         }

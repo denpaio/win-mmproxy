@@ -168,7 +168,20 @@ pub fn start(
     let diverter = open(dir, &filter(target_ports, ipv6))?;
     std::thread::Builder::new()
         .name("divert".to_string())
-        .spawn(move || run(diverter, &nat))
+        .spawn(move || {
+            // It ends only by a fault. The driver goes on diverting packets that
+            // nobody passes on then, so the server's ports would stay cut off:
+            // end the process, which lets them through again and has the service
+            // manager start it anew.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(diverter, &nat)));
+            crate::say!(
+                "Packet interception stopped unexpectedly. Closing.",
+                "封包攔截意外停止，程式即將結束。",
+                "パケットの傍受が予期せず停止しました。終了します。"
+            );
+            crate::log::flush();
+            std::process::exit(1);
+        })
         .expect("spawning the divert thread");
     Ok(())
 }

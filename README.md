@@ -87,6 +87,12 @@ examples:
 A message that repeats, such as a refused address during a flood, is shown at
 most once every ten seconds, with a count of the ones left out.
 
+Closing the window, pressing Ctrl+C or shutting Windows down closes every
+connection on both sides first, which takes up to three seconds, so the server
+is not left holding connections to clients that are gone. Ending the process
+in Task Manager gives it no chance to do that. A proxy that disappears without
+closing its connections is noticed within about three minutes.
+
 Only the listening port needs to be reachable from outside. Stop forwarding the
 server's own port on your router: a client that connects to it directly
 bypasses the proxy.
@@ -106,7 +112,7 @@ Replace `win-mmproxy.exe` with the new one and start it again. Your
 | `ipv6_fallback` | `"100.64.0.0/10"` | Where IPv6 clients are mapped; see below. |
 | `header_timeout_seconds` | `5` | How long to wait for the PROXY protocol header. |
 | `log_connections` | `true` | Log one line per connection. |
-| `connections_per_second` | `250` | The most new connections handed to each target port each second; see below. |
+| `connections_per_second` | `250` | The most new connections each `[[forward]]` block hands to its server each second; see below. |
 
 `trusted_proxies` has no default on purpose. Whoever can reach the listening
 port can claim to be any client, so the program does not start until the list

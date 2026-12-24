@@ -75,8 +75,8 @@ pub fn owns_console() -> bool {
 
 /// Makes the console show UTF-8, which is what this program prints. In a
 /// window of its own it also turns QuickEdit off: with it on, one click in the
-/// window starts a selection, and Windows then blocks the program's next line
-/// of output, and with it the whole program, until a key is pressed.
+/// window starts a selection, and Windows then shows no further line of output
+/// until a key is pressed.
 #[cfg(windows)]
 pub fn prepare_console() {
     use windows_sys::Win32::System::Console::{
@@ -102,3 +102,28 @@ pub fn prepare_console() {
 
 #[cfg(not(windows))]
 pub fn prepare_console() {}
+
+/// Completes when the user stops the program: Ctrl+C, Ctrl+Break, closing the
+/// window, or Windows shutting down. Windows ends the process a few seconds
+/// after the last two, whether or not it has finished.
+#[cfg(windows)]
+pub async fn stop_requested() {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+    let (Ok(mut c), Ok(mut r#break), Ok(mut close), Ok(mut shutdown)) =
+        (ctrl_c(), ctrl_break(), ctrl_close(), ctrl_shutdown())
+    else {
+        // Windows then ends the process by itself.
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = c.recv() => {}
+        _ = r#break.recv() => {}
+        _ = close.recv() => {}
+        _ = shutdown.recv() => {}
+    }
+}
+
+#[cfg(not(windows))]
+pub async fn stop_requested() {
+    let _ = tokio::signal::ctrl_c().await;
+}

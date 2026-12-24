@@ -31,8 +31,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 - `src/service.rs` — Windows only: running as a Windows service, installing and removing it.
 - `src/firewall.rs` — tells whether a Windows Firewall rule blocks this program, for `main.rs` to warn about; it never changes a rule. Reading the rules is Windows only; judging them compiles on every system, so its tests run anywhere.
 - `src/cidr.rs` — networks in CIDR notation (`trusted_proxies`, `ipv6_fallback`) and the mapping of an IPv6 client to a fallback address.
-- `src/log.rs` — console and log-file output, and the `text!` and `say!` macros that pick a message's language.
-- `src/platform.rs` — what differs between Windows and the systems the tests run on: the program's folder, timestamps, the system language, console set-up.
+- `src/log.rs` — console and log-file output, written by a thread of its own so that a message never holds up a connection: a line that finds the queue full is dropped and counted. Also the macros that pick a message's language: `text!`, `say!` and, for a message a flood would repeat, `say_limited!`.
+- `src/platform.rs` — the program's folder, and what differs between Windows and the systems the tests run on: timestamps, the system language, console set-up, and the signals that stop the program.
 - `build.rs` — embeds the manifest that makes Windows ask for administrator rights.
 
 ## Conventions

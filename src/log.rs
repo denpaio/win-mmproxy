@@ -4,12 +4,20 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static LANGUAGE: AtomicU8 = AtomicU8::new(Language::English as u8);
-static LOG_FILE: Mutex<Option<LogFile>> = Mutex::new(None);
+static WRITER: OnceLock<Writer> = OnceLock::new();
+
+/// How many lines may wait to be shown. A console that is scrolled or has text
+/// selected accepts no output until its user lets go, and a log file sits on a
+/// disk that can stall.
+const QUEUE_LINES: usize = 4096;
+/// How long [`flush`] waits for a console that accepts no output.
+const FLUSH_WAIT: Duration = Duration::from_secs(1);
 
 /// At this size the log is renamed to [`OLD_LOG_EXTENSION`], replacing the
 /// previous one, and a new file is started: the two together never take more
@@ -67,18 +75,105 @@ pub fn language() -> Language {
     }
 }
 
+/// Writes lines out on a thread of its own, so that output nobody is taking
+/// holds up neither the relaying nor the packets being translated.
+struct Writer {
+    queue: SyncSender<Message>,
+    /// Lines that found the queue full since the last one that did not.
+    left_out: AtomicU64,
+}
+
+enum Message {
+    Line(String),
+    File(LogFile),
+    Flush(SyncSender<()>),
+}
+
+impl Writer {
+    fn start(show: impl FnMut(&str) + Send + 'static) -> Self {
+        let (queue, messages) = sync_channel(QUEUE_LINES);
+        std::thread::Builder::new()
+            .name("log".to_string())
+            .spawn(move || write_out(&messages, show))
+            .expect("spawning the log thread");
+        Self {
+            queue,
+            left_out: AtomicU64::new(0),
+        }
+    }
+
+    fn line(&self, message: &str) {
+        let now = crate::platform::local_timestamp();
+        let left_out = self.left_out.swap(0, Ordering::Relaxed);
+        let line = if left_out == 0 {
+            format!("[{now}] {message}")
+        } else {
+            format!("[{now}] {}\n[{now}] {message}", queue_full_note(left_out))
+        };
+        if self.queue.try_send(Message::Line(line)).is_err() {
+            self.left_out.fetch_add(left_out + 1, Ordering::Relaxed);
+        }
+    }
+
+    fn flush(&self) {
+        let deadline = Instant::now() + FLUSH_WAIT;
+        let (done, written) = sync_channel(1);
+        // A full queue is worth waiting for: it empties once the console takes
+        // output again.
+        while self.queue.try_send(Message::Flush(done.clone())).is_err() {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
+fn write_out(messages: &Receiver<Message>, mut show: impl FnMut(&str)) {
+    let mut file: Option<LogFile> = None;
+    for message in messages {
+        match message {
+            Message::Line(line) => {
+                if let Some(file) = &mut file {
+                    file.write_line(&line);
+                }
+                show(&line);
+            }
+            Message::File(opened) => file = Some(opened),
+            Message::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+/// Unlike `println!`, does not panic when whatever was reading the output is gone.
+fn show_on_console(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+fn writer() -> &'static Writer {
+    WRITER.get_or_init(|| Writer::start(show_on_console))
+}
+
 /// Also appends every line to `path`; a service has no console to show them on.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn log_to_file(path: &Path) -> std::io::Result<()> {
-    *LOG_FILE.lock().unwrap() = Some(LogFile::open(path)?);
+    let file = LogFile::open(path)?;
+    let _ = writer().queue.send(Message::File(file));
     Ok(())
 }
 
 pub fn write_line(message: &str) {
-    let line = format!("[{}] {message}", crate::platform::local_timestamp());
-    println!("{line}");
-    if let Some(file) = LOG_FILE.lock().unwrap().as_mut() {
-        file.write_line(&line);
+    writer().line(message);
+}
+
+/// Waits until the lines so far are written, for the moment before the process
+/// ends or says something past the log.
+pub fn flush() {
+    if let Some(writer) = WRITER.get() {
+        writer.flush();
     }
 }
 
@@ -130,6 +225,16 @@ pub fn left_out_note(count: u64) -> String {
     }
 }
 
+/// Stands where lines are missing because the queue was full.
+fn queue_full_note(count: u64) -> String {
+    crate::text!(
+        "{} lines were not shown: the window or the disk took no output for a while.",
+        "有 {} 行訊息沒有顯示：視窗或磁碟有一段時間無法寫入。",
+        "{} 行のメッセージを表示していません：ウィンドウまたはディスクにしばらく書き込めませんでした。",
+        count
+    )
+}
+
 /// Picks the English, Traditional Chinese or Japanese text by the current
 /// language.
 #[macro_export]
@@ -178,6 +283,43 @@ mod tests {
         assert_eq!(limiter.pass_at(start + Duration::from_secs(9)), None);
         assert_eq!(limiter.pass_at(start + Limiter::INTERVAL), Some(2));
         assert_eq!(limiter.pass_at(start + Limiter::INTERVAL * 2), Some(0));
+    }
+
+    #[test]
+    fn output_nobody_takes_holds_up_no_caller() {
+        let (shown, lines) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let writer = Writer::start(move |line| {
+            // Blocks at the first line, as a paused console does.
+            let _ = released.recv();
+            let _ = shown.send(line.to_string());
+        });
+        let writer = std::sync::Arc::new(writer);
+        let (done, finished) = std::sync::mpsc::channel();
+        let caller = std::sync::Arc::clone(&writer);
+        std::thread::spawn(move || {
+            for i in 0..QUEUE_LINES + 100 {
+                caller.line(&format!("line {i}"));
+            }
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a caller was held up");
+
+        // The console takes output again: nothing queued is lost, and the next
+        // line says how many were.
+        drop(release);
+        writer.flush();
+        writer.line("after");
+        writer.flush();
+        let lines: Vec<String> = lines.try_iter().collect();
+        let queued = lines.len() - 1;
+        assert!((QUEUE_LINES..=QUEUE_LINES + 1).contains(&queued));
+        let last = lines.last().unwrap();
+        let left_out = QUEUE_LINES + 100 - queued;
+        assert!(last.contains(&left_out.to_string()), "{last}");
+        assert!(last.ends_with("after"));
     }
 
     #[test]

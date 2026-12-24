@@ -88,7 +88,7 @@ fn main() -> ExitCode {
             Ok(())
         }
     };
-    match result {
+    let exit_code = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             // Empty when the failure has already been shown.
@@ -97,7 +97,9 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
-    }
+    };
+    log::flush();
+    exit_code
 }
 
 fn usage_error() -> ExitCode {
@@ -155,13 +157,12 @@ fn run_in_console(config_path: &Path) -> Result<(), String> {
                 "Ctrl+C で停止します。"
             ),
             || {},
-            async {
-                let _ = tokio::signal::ctrl_c().await;
-            },
+            platform::stop_requested(),
         )
     });
     if let Err(message) = &result {
         log::write_line(message);
+        log::flush();
         if platform::owns_console() {
             println!(
                 "{}",
@@ -327,6 +328,7 @@ pub fn run(
 
         stop.await;
         say!("Stopping.", "正在停止。", "停止しています。");
+        proxy.stop().await;
         Ok(())
     })
 }
@@ -370,7 +372,7 @@ async fn watch_firewall(blocked_at_start: bool) {
     loop {
         interval.tick().await;
         let Some(blocked) = firewall_blocks() else {
-            return;
+            continue;
         };
         if !blocked {
             if reported {

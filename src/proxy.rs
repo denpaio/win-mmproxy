@@ -1,6 +1,7 @@
 //! Accepts connections from the proxies, reads the PROXY protocol header and
 //! relays the rest to the server over a connection the NAT table rewrites.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::cidr::{canonical, map_ipv6};
@@ -24,12 +26,26 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// of its teardown are still translated.
 const TEARDOWN_GRACE: Duration = Duration::from_secs(5);
 const BIND_ATTEMPTS: usize = 8;
+/// A proxy that lost power or its network says no goodbye, and a connection
+/// with nothing to send never notices. Probing an idle one finds out within
+/// about three minutes; until then the server counts its client as connected.
+const KEEPALIVE: socket2::TcpKeepalive = socket2::TcpKeepalive::new()
+    .with_time(Duration::from_secs(60))
+    .with_interval(Duration::from_secs(10));
+/// When the program stops, how long the relays get to close their connections,
+/// and then how long the packets that close them get to be translated.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+const LAST_PACKETS: Duration = Duration::from_secs(1);
+/// The longest [`Proxy::stop`] takes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const STOP_WAIT: Duration = Duration::from_secs(3);
 
 static UNTRUSTED: Limiter = Limiter::new();
 static NO_HEADER: Limiter = Limiter::new();
 static NO_IPV6_ROUTE: Limiter = Limiter::new();
 static TOO_MANY: Limiter = Limiter::new();
 static UNREACHABLE: Limiter = Limiter::new();
+static NO_LOCAL_PORT: Limiter = Limiter::new();
 static IPV6_FAILED: Limiter = Limiter::new();
 
 /// After a failed IPv6 connection to a server, how long IPv6 clients get
@@ -40,9 +56,12 @@ const IPV6_SUSPENSION: Duration = Duration::from_secs(60);
 pub struct Proxy {
     config: Config,
     nat: Arc<NatTable>,
-    /// Set by a failed IPv6 connection to a server: until then IPv6
-    /// clients get a fallback address.
-    ipv6_resumes: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Set by a failed IPv6 connection to the server on that target port:
+    /// until then its IPv6 clients get a fallback address.
+    ipv6_resumes: std::sync::Mutex<HashMap<u16, std::time::Instant>>,
+    /// Turns true when the program stops. Every relay holds a receiver until
+    /// it has closed its connections.
+    stopping: watch::Sender<bool>,
 }
 
 /// The client a connection is for, as the server is to see it.
@@ -58,7 +77,8 @@ impl Proxy {
         Arc::new(Self {
             config,
             nat,
-            ipv6_resumes: std::sync::Mutex::new(None),
+            ipv6_resumes: std::sync::Mutex::new(HashMap::new()),
+            stopping: watch::Sender::new(false),
         })
     }
 
@@ -66,9 +86,21 @@ impl Proxy {
         &self.config
     }
 
+    /// Closes every relayed connection while its packets are still translated.
+    /// Left to the end of the process, the closing packets would reach the
+    /// server from an address it has no connection with, and it would go on
+    /// believing that every client is there.
+    pub async fn stop(&self) {
+        if self.stopping.receiver_count() == 0 {
+            return;
+        }
+        self.stopping.send_replace(true);
+        let _ = timeout(CLOSE_WAIT, self.stopping.closed()).await;
+        tokio::time::sleep(LAST_PACKETS).await;
+    }
+
     /// Serves one `[[forward]]` block on every socket listening for it.
     pub async fn serve(self: Arc<Self>, listeners: Vec<TcpListener>, forward: Forward) {
-        // One per target port: each server has an accept queue of its own.
         let pacer = Arc::new(Pacer::new(self.config.connections_per_second));
         for listener in listeners {
             tokio::spawn(Arc::clone(&self).accept(listener, forward, Arc::clone(&pacer)));
@@ -83,6 +115,12 @@ impl Proxy {
                     let pacer = Arc::clone(&pacer);
                     tokio::spawn(async move { proxy.handle(stream, peer, forward, &pacer).await });
                 }
+                // That one connection was reset before it was accepted.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) => {}
                 // Out of handles or memory: back off instead of spinning.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
@@ -193,14 +231,27 @@ impl Proxy {
                 Err(error) => error,
             };
             match client {
+                _ if error.kind() == io::ErrorKind::AddrInUse => {
+                    say_limited!(
+                        NO_LOCAL_PORT,
+                        "Closed a connection for port {}: too many connections are open, and \
+                         this machine has no local port left for another.",
+                        "已關閉一條往 port {} 的連線：同時開著的連線太多，這台主機已經沒有本機 port 可用。",
+                        "ポート {} への接続を閉じました：開いている接続が多すぎて、このマシンに空いているローカルポートがありません。",
+                        forward.target
+                    );
+                    return;
+                }
                 // The client is not turned away for it: it gets the fallback address
                 // an IPv6 client has without the setting.
                 Some(Client {
                     shown: IpAddr::V6(v6),
                     ..
                 }) => {
-                    *self.ipv6_resumes.lock().unwrap() =
-                        Some(std::time::Instant::now() + IPV6_SUSPENSION);
+                    self.ipv6_resumes
+                        .lock()
+                        .unwrap()
+                        .insert(forward.target, std::time::Instant::now() + IPV6_SUSPENSION);
                     say_limited!(
                         IPV6_FAILED,
                         "Cannot reach the server over IPv6 at {}: {}. IPv6 support is \
@@ -260,11 +311,17 @@ impl Proxy {
 
         let _ = inbound.set_nodelay(true);
         let _ = outbound.set_nodelay(true);
+        let _ = socket2::SockRef::from(&inbound).set_tcp_keepalive(&KEEPALIVE);
+        let mut stopping = self.stopping.subscribe();
         if outbound.write_all(&leftover).await.is_ok() {
-            let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound) => {}
+                () = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => {}
+            }
         }
         drop(outbound);
         drop(inbound);
+        drop(stopping);
 
         if let Some(registration) = registration {
             tokio::time::sleep(TEARDOWN_GRACE).await;
@@ -289,7 +346,8 @@ impl Proxy {
             .ipv6_resumes
             .lock()
             .unwrap()
-            .is_some_and(|resumes| std::time::Instant::now() < resumes);
+            .get(&forward.target)
+            .is_some_and(|resumes| std::time::Instant::now() < *resumes);
         if forward.ipv6_support && !suspended {
             if let Some(local) = reply_source(named) {
                 let client = Client {
@@ -346,13 +404,7 @@ impl Proxy {
                     {
                         Ok(registration) => Some(registration),
                         Err(_) if attempts < BIND_ATTEMPTS => continue,
-                        Err(_) => {
-                            return Err(io::Error::other(text!(
-                                "no free local port",
-                                "沒有可用的本機 port",
-                                "空いているローカルポートがありません"
-                            )));
-                        }
+                        Err(_) => return Err(io::ErrorKind::AddrInUse.into()),
                     }
                 }
                 None => None,
@@ -628,6 +680,16 @@ mod tests {
         target_port: u16,
         forward_extra: &str,
     ) -> (SocketAddr, Arc<NatTable>) {
+        let (addr, nat, _proxy) = start_proxy(bind, trusted, target_port, forward_extra).await;
+        (addr, nat)
+    }
+
+    async fn start_proxy(
+        bind: &str,
+        trusted: &str,
+        target_port: u16,
+        forward_extra: &str,
+    ) -> (SocketAddr, Arc<NatTable>, Arc<Proxy>) {
         let listener = TcpListener::bind(bind).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let source = format!(
@@ -638,8 +700,8 @@ mod tests {
         let config = config::parse(&source).unwrap();
         let forward = config.forwards[0];
         let proxy = Proxy::new(config, Arc::clone(&nat));
-        tokio::spawn(proxy.serve(vec![listener], forward));
-        (addr, nat)
+        tokio::spawn(Arc::clone(&proxy).serve(vec![listener], forward));
+        (addr, nat, proxy)
     }
 
     /// Returns what arrives next; empty once the other side has closed or reset.
@@ -799,6 +861,59 @@ mod tests {
         drop(client);
         tokio::time::sleep(TEARDOWN_GRACE + Duration::from_secs(1)).await;
         assert_eq!(nat.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn stopping_closes_the_connections_and_waits_for_them() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = listener.local_addr().unwrap().port();
+        let (addr, _nat, proxy) = start_proxy("127.0.0.1:0", "127.0.0.1", target_port, "").await;
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"PROXY TCP4 198.51.100.24 10.0.0.5 51234 443\r\nhello")
+            .await
+            .unwrap();
+        let (mut server_side, _) = listener.accept().await.unwrap();
+        assert_eq!(read_some(&mut server_side).await, b"hello");
+
+        let start = std::time::Instant::now();
+        proxy.stop().await;
+        assert!(start.elapsed() < STOP_WAIT);
+        assert_eq!(proxy.stopping.receiver_count(), 0);
+        assert!(read_some(&mut server_side).await.is_empty());
+        assert!(read_some(&mut client).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stopping_with_no_connection_open_takes_no_time() {
+        let (_addr, _nat, proxy) = start_proxy("127.0.0.1:0", "127.0.0.1", 9, "").await;
+        let start = std::time::Instant::now();
+        proxy.stop().await;
+        assert!(start.elapsed() < LAST_PACKETS);
+    }
+
+    #[test]
+    fn stop_wait_covers_both_steps_of_stopping() {
+        assert!(STOP_WAIT > CLOSE_WAIT + LAST_PACKETS);
+    }
+
+    #[tokio::test]
+    async fn one_server_without_ipv6_does_not_suspend_it_for_another() {
+        let source = "trusted_proxies = [\"127.0.0.1\"]\n\
+                      [[forward]]\nlisten = 8443\ntarget = 443\nipv6_support = true\n\
+                      [[forward]]\nlisten = 8444\ntarget = 444\nipv6_support = true\n";
+        let config = config::parse(source).unwrap();
+        let (first, second) = (config.forwards[0], config.forwards[1]);
+        let proxy = Proxy::new(config, Arc::new(NatTable::new()));
+        proxy
+            .ipv6_resumes
+            .lock()
+            .unwrap()
+            .insert(first.target, std::time::Instant::now() + IPV6_SUSPENSION);
+        let named: IpAddr = "2001:db8::1".parse().unwrap();
+        assert!(proxy.present(named, first).0.fallback_for.is_some());
+        assert!(proxy.present(named, second).0.fallback_for.is_none());
     }
 
     #[tokio::test(start_paused = true)]

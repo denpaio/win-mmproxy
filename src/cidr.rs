@@ -87,7 +87,14 @@ impl FromStr for Cidr {
         if prefix > max {
             return Err(err());
         }
-        Ok(Cidr { addr, prefix })
+        // `contains` compares an IPv4-mapped address as the IPv4 address it carries.
+        match canonical(addr) {
+            v4 @ IpAddr::V4(_) if addr.is_ipv6() && prefix >= 96 => Ok(Cidr {
+                addr: v4,
+                prefix: prefix - 96,
+            }),
+            _ => Ok(Cidr { addr, prefix }),
+        }
     }
 }
 
@@ -163,6 +170,16 @@ mod tests {
     fn ipv4_mapped_peer_matches_an_ipv4_network() {
         let net: Cidr = "192.0.2.0/24".parse().unwrap();
         assert!(net.contains(ip("::ffff:192.0.2.9")));
+    }
+
+    #[test]
+    fn a_network_written_in_ipv4_mapped_form_matches_ipv4_peers() {
+        let host: Cidr = "::ffff:192.0.2.9".parse().unwrap();
+        assert!(host.contains(ip("192.0.2.9")));
+        assert!(!host.contains(ip("192.0.2.10")));
+        let net: Cidr = "::ffff:192.0.2.0/120".parse().unwrap();
+        assert!(net.contains(ip("192.0.2.200")));
+        assert!(!net.contains(ip("192.0.3.1")));
     }
 
     #[test]

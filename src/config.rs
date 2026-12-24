@@ -1,5 +1,5 @@
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -57,14 +57,12 @@ struct Raw {
     language: Option<String>,
     trusted_proxies: Option<Vec<String>>,
     ipv6_fallback: Option<String>,
-    header_timeout_seconds: Option<u64>,
+    header_timeout_seconds: Option<i64>,
     log_connections: Option<bool>,
-    connections_per_second: Option<u32>,
+    connections_per_second: Option<i64>,
     forward: Option<Vec<RawForward>>,
 }
 
-/// Read as wide integers so that an out-of-range port gets this program's own
-/// message instead of the parser's.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawForward {
@@ -79,6 +77,8 @@ pub enum ConfigError {
     UnknownSetting(String),
     MisplacedSetting(String),
     UnknownForwardSetting(String),
+    /// The setting, and a line that shows how it is written.
+    WrongType(&'static str, &'static str),
     Language(String),
     NoTrustedProxies,
     TrustedProxy(String),
@@ -90,6 +90,7 @@ pub enum ConfigError {
     Port(i64),
     SamePort(u16),
     DuplicateListen(u16),
+    TargetIsListen(u16),
 }
 
 impl fmt::Display for ConfigError {
@@ -120,6 +121,13 @@ impl fmt::Display for ConfigError {
                 "[[forward]] ブロックに \"{}\" が書かれています。ブロックに書けるのは \"listen\"、\"target\"、\"ipv6_support\" だけです。",
                 name
             ),
+            Self::WrongType(name, example) => text!(
+                "The value of \"{}\" has the wrong form. Write it like this:\n  {}",
+                "\"{}\" 的值寫法不對，請照這個格式寫：\n  {}",
+                "\"{}\" の値の書き方が正しくありません。次のように書いてください：\n  {}",
+                name,
+                example
+            ),
             Self::Language(value) => text!(
                 "language = \"{}\" is not supported. Use \"auto\", \"en\", \"zh-Hant\" or \"ja\".",
                 "language = \"{}\" 不支援，請填 \"auto\"、\"en\"、\"zh-Hant\" 或 \"ja\"。",
@@ -140,9 +148,10 @@ impl fmt::Display for ConfigError {
                 value
             ),
             Self::Ipv6Fallback(value) => text!(
-                "ipv6_fallback = \"{}\" is not an IPv4 network of /30 or larger, such as 100.64.0.0/10.",
-                "ipv6_fallback = \"{}\" 不是 /30 以上的 IPv4 網段，寫法例如 100.64.0.0/10。",
-                "ipv6_fallback = \"{}\" は /30 以上の IPv4 ネットワークではありません。100.64.0.0/10 のように書いてください。",
+                "ipv6_fallback = \"{}\" is not a usable IPv4 network. Write one of at least 4 \
+                 addresses (/30), such as 100.64.0.0/10.",
+                "ipv6_fallback = \"{}\" 不是可用的 IPv4 網段。請填至少有 4 個位址（/30）的網段，例如 100.64.0.0/10。",
+                "ipv6_fallback = \"{}\" は使用できる IPv4 ネットワークではありません。4 個以上のアドレスを含むもの（/30）を、100.64.0.0/10 のように書いてください。",
                 value
             ),
             Self::HeaderTimeout => text!(
@@ -185,47 +194,109 @@ impl fmt::Display for ConfigError {
                 "2 つの [[forward]] ブロックの listen がどちらも {} です。ブロックごとに別のポートを使ってください。",
                 port
             ),
+            Self::TargetIsListen(port) => text!(
+                "A [[forward]] block has target = {}, a port this program itself listens on. \
+                 Set target to the server's port.",
+                "有一個 [[forward]] 區塊的 target 是 {}，但那是本程式自己監聽的 port。target 請填伺服器的 port。",
+                "[[forward]] ブロックの target が {} ですが、これはこのプログラム自身が待ち受けるポートです。target にはサーバーのポートを指定してください。",
+                port
+            ),
         };
         f.write_str(&message)
     }
 }
 
-const SETTINGS: [&str; 7] = [
-    "language",
-    "trusted_proxies",
-    "ipv6_fallback",
-    "header_timeout_seconds",
-    "log_connections",
-    "connections_per_second",
-    "forward",
+/// A setting: its name, a line that shows how it is written, and whether a
+/// value is of the right type.
+type Setting = (&'static str, &'static str, fn(&toml::Value) -> bool);
+
+const SETTINGS: [Setting; 7] = [
+    ("language", "language = \"auto\"", toml::Value::is_str),
+    (
+        "trusted_proxies",
+        "trusted_proxies = [\"203.0.113.0/24\", \"198.51.100.7\"]",
+        |value| every(value, toml::Value::is_str),
+    ),
+    (
+        "ipv6_fallback",
+        "ipv6_fallback = \"100.64.0.0/10\"",
+        toml::Value::is_str,
+    ),
+    (
+        "header_timeout_seconds",
+        "header_timeout_seconds = 5",
+        toml::Value::is_integer,
+    ),
+    (
+        "log_connections",
+        "log_connections = true",
+        toml::Value::is_bool,
+    ),
+    (
+        "connections_per_second",
+        "connections_per_second = 250",
+        toml::Value::is_integer,
+    ),
+    ("forward", "[[forward]]", |value| {
+        every(value, toml::Value::is_table)
+    }),
 ];
-const FORWARD_SETTINGS: [&str; 3] = ["listen", "target", "ipv6_support"];
+const FORWARD_SETTINGS: [Setting; 3] = [
+    ("listen", "listen = 8443", toml::Value::is_integer),
+    ("target", "target = 443", toml::Value::is_integer),
+    ("ipv6_support", "ipv6_support = true", toml::Value::is_bool),
+];
+
+fn every(value: &toml::Value, check: fn(&toml::Value) -> bool) -> bool {
+    value.as_array().is_some_and(|list| list.iter().all(check))
+}
+
+fn is_named(settings: &[Setting], name: &str) -> bool {
+    settings.iter().any(|(known, ..)| *known == name)
+}
 
 /// Names the setting the file gets wrong, where the parser would only say
-/// which names it expected.
-fn check_names(table: &toml::Table) -> Result<(), ConfigError> {
-    if let Some(name) = table.keys().find(|k| !SETTINGS.contains(&k.as_str())) {
+/// which names or which type it expected.
+fn check(table: &toml::Table) -> Result<(), ConfigError> {
+    if let Some(name) = table.keys().find(|name| !is_named(&SETTINGS, name)) {
         return Err(ConfigError::UnknownSetting(name.clone()));
     }
+    check_types(table, &SETTINGS)?;
     let blocks = table.get("forward").and_then(toml::Value::as_array);
-    for block in blocks.into_iter().flatten() {
-        let mut names = block.as_table().into_iter().flat_map(toml::Table::keys);
-        if let Some(name) = names.find(|k| !FORWARD_SETTINGS.contains(&k.as_str())) {
+    for block in blocks.into_iter().flatten().filter_map(|b| b.as_table()) {
+        if let Some(name) = block.keys().find(|name| !is_named(&FORWARD_SETTINGS, name)) {
             // TOML reads every line after a [[forward]] header as part of that block.
-            return Err(if SETTINGS.contains(&name.as_str()) {
+            return Err(if is_named(&SETTINGS, name) {
                 ConfigError::MisplacedSetting(name.clone())
             } else {
                 ConfigError::UnknownForwardSetting(name.clone())
             });
         }
+        check_types(block, &FORWARD_SETTINGS)?;
     }
     Ok(())
+}
+
+fn check_types(table: &toml::Table, settings: &[Setting]) -> Result<(), ConfigError> {
+    let wrong = settings
+        .iter()
+        .find(|(name, _, fits)| table.get(*name).is_some_and(|value| !fits(value)));
+    match wrong {
+        Some((name, example, _)) => Err(ConfigError::WrongType(name, example)),
+        None => Ok(()),
+    }
+}
+
+/// Whether a server can receive packets from the addresses of `network`:
+/// not from this-network, loopback, multicast or reserved ones.
+fn can_hold_clients(network: Ipv4Addr) -> bool {
+    !matches!(network.octets()[0], 0 | 127 | 224..)
 }
 
 pub fn parse(source: &str) -> Result<Config, ConfigError> {
     let syntax = |e: toml::de::Error| ConfigError::Syntax(e.to_string());
     let table: toml::Table = toml::from_str(source).map_err(syntax)?;
-    check_names(&table)?;
+    check(&table)?;
     let raw: Raw = table.try_into().map_err(syntax)?;
 
     let language = match raw
@@ -258,20 +329,21 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
     let ipv6_fallback: Cidr4 = pool
         .parse()
         .ok()
-        .filter(|p: &Cidr4| p.prefix <= 30)
+        .filter(|p: &Cidr4| p.prefix <= 30 && can_hold_clients(p.network))
         .ok_or_else(|| ConfigError::Ipv6Fallback(pool.to_string()))?;
 
-    let header_timeout = raw.header_timeout_seconds.unwrap_or(5);
-    if !(1..=60).contains(&header_timeout) {
-        return Err(ConfigError::HeaderTimeout);
-    }
+    let header_timeout = u64::try_from(raw.header_timeout_seconds.unwrap_or(5))
+        .ok()
+        .filter(|seconds| (1..=60).contains(seconds))
+        .ok_or(ConfigError::HeaderTimeout)?;
 
-    let connections_per_second = raw
-        .connections_per_second
-        .unwrap_or(DEFAULT_CONNECTIONS_PER_SECOND);
-    if !(1..=10_000).contains(&connections_per_second) {
-        return Err(ConfigError::ConnectionsPerSecond);
-    }
+    let connections_per_second = match raw.connections_per_second {
+        None => DEFAULT_CONNECTIONS_PER_SECOND,
+        Some(value) => u32::try_from(value)
+            .ok()
+            .filter(|rate| (1..=10_000).contains(rate))
+            .ok_or(ConfigError::ConnectionsPerSecond)?,
+    };
 
     let port = |value: i64| {
         u16::try_from(value)
@@ -299,6 +371,10 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
     }
     if forwards.is_empty() {
         return Err(ConfigError::NoForward);
+    }
+    let own = |port: u16| forwards.iter().any(|f| f.listen == port);
+    if let Some(looped) = forwards.iter().find(|f| own(f.target)) {
+        return Err(ConfigError::TargetIsListen(looped.target));
     }
 
     Ok(Config {
@@ -407,14 +483,24 @@ mod tests {
             with("ipv6_fallback = \"100.64.0.1/32\"", good),
             ConfigError::Ipv6Fallback("100.64.0.1/32".into())
         );
-        assert_eq!(
-            with("header_timeout_seconds = 0", good),
-            ConfigError::HeaderTimeout
-        );
-        assert_eq!(
-            with("connections_per_second = 0", good),
-            ConfigError::ConnectionsPerSecond
-        );
+        for unusable in ["0.0.0.0/0", "127.0.0.0/8", "224.0.0.0/4", "240.0.0.0/8"] {
+            assert_eq!(
+                with(&format!("ipv6_fallback = \"{unusable}\""), good),
+                ConfigError::Ipv6Fallback(unusable.into())
+            );
+        }
+        for value in ["0", "61", "-1"] {
+            assert_eq!(
+                with(&format!("header_timeout_seconds = {value}"), good),
+                ConfigError::HeaderTimeout
+            );
+        }
+        for value in ["0", "10001", "-1", "4294967297"] {
+            assert_eq!(
+                with(&format!("connections_per_second = {value}"), good),
+                ConfigError::ConnectionsPerSecond
+            );
+        }
         assert_eq!(
             with("", "listen = 70000\ntarget = 443"),
             ConfigError::Port(70000)
@@ -434,10 +520,66 @@ mod tests {
             ConfigError::DuplicateListen(8443)
         );
         assert_eq!(
+            with(
+                "",
+                "listen = 8443\ntarget = 8444\n[[forward]]\nlisten = 8444\ntarget = 443"
+            ),
+            ConfigError::TargetIsListen(8444)
+        );
+        assert_eq!(
             parse("trusted_proxies = [\"nodes\"]\n[[forward]]\nlisten = 8443\ntarget = 443\n")
                 .unwrap_err(),
             ConfigError::TrustedProxy("nodes".into())
         );
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_named_with_the_way_to_write_it() {
+        let wrong_type = |source: &str| match parse(source).unwrap_err() {
+            ConfigError::WrongType(name, _) => name,
+            other => panic!("{source}: {other:?}"),
+        };
+        for (line, name) in [
+            ("log_connections = \"yes\"", "log_connections"),
+            ("header_timeout_seconds = \"5\"", "header_timeout_seconds"),
+            ("connections_per_second = 2.5", "connections_per_second"),
+            ("ipv6_fallback = 100", "ipv6_fallback"),
+            ("language = [\"en\"]", "language"),
+        ] {
+            assert_eq!(wrong_type(&format!("{line}\n{MINIMAL}")), name);
+        }
+        let block = "[[forward]]\nlisten = 8443\ntarget = 443\n";
+        for list in ["\"203.0.113.7\"", "[203]", "[\"203.0.113.7\", 5]"] {
+            let source = format!("trusted_proxies = {list}\n{block}");
+            assert_eq!(wrong_type(&source), "trusted_proxies");
+        }
+        let trusted = "trusted_proxies = [\"203.0.113.7\"]";
+        for (block, name) in [
+            ("[[forward]]\nlisten = \"8443\"\ntarget = 443", "listen"),
+            ("[[forward]]\nlisten = 8443\ntarget = true", "target"),
+            (
+                "[[forward]]\nlisten = 8443\ntarget = 443\nipv6_support = \"true\"",
+                "ipv6_support",
+            ),
+            ("[forward]\nlisten = 8443\ntarget = 443", "forward"),
+        ] {
+            assert_eq!(wrong_type(&format!("{trusted}\n{block}\n")), name);
+        }
+    }
+
+    #[test]
+    fn every_example_of_a_setting_is_itself_accepted() {
+        for (name, example, _) in SETTINGS.iter().filter(|(name, ..)| *name != "forward") {
+            let rest = if *name == "trusted_proxies" {
+                "[[forward]]\nlisten = 8443\ntarget = 443\n"
+            } else {
+                MINIMAL
+            };
+            assert!(parse(&format!("{example}\n{rest}")).is_ok(), "{example}");
+        }
+        let block = FORWARD_SETTINGS.map(|(_, example, _)| example).join("\n");
+        let source = format!("trusted_proxies = [\"203.0.113.7\"]\n[[forward]]\n{block}\n");
+        assert!(parse(&source).is_ok(), "{source}");
     }
 
     #[test]
@@ -454,10 +596,6 @@ mod tests {
             parse(&format!("{MINIMAL}port = 1\n")).unwrap_err(),
             ConfigError::UnknownForwardSetting("port".into())
         );
-        assert!(matches!(
-            parse(&format!("log_connections = \"yes\"\n{MINIMAL}")).unwrap_err(),
-            ConfigError::Syntax(_)
-        ));
         assert!(matches!(
             parse("trusted_proxies = [").unwrap_err(),
             ConfigError::Syntax(_)
@@ -511,6 +649,8 @@ mod tests {
             ConfigError::Port(0),
             ConfigError::SamePort(1),
             ConfigError::DuplicateListen(1),
+            ConfigError::TargetIsListen(1),
+            ConfigError::WrongType("listen", "listen = 8443"),
         ];
         for error in errors {
             assert!(!error.to_string().is_empty());

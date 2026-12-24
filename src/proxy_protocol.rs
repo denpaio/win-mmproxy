@@ -43,6 +43,7 @@ pub enum Reason {
     V2TooLarge,
     V2TooShort,
     V2UnknownCommand,
+    V2UnknownFamily,
 }
 
 impl fmt::Display for Reason {
@@ -97,6 +98,11 @@ impl fmt::Display for Reason {
                 "its version 2 header has an unknown command",
                 "第 2 版標頭的指令無法辨識",
                 "バージョン 2 のヘッダーのコマンドを認識できません"
+            ),
+            Self::V2UnknownFamily => text!(
+                "its version 2 header has an unknown address family or protocol",
+                "第 2 版標頭的位址種類或協定無法辨識",
+                "バージョン 2 のヘッダーのアドレスの種類またはプロトコルを認識できません"
             ),
         };
         f.write_str(&message)
@@ -174,7 +180,7 @@ fn parse_v2(buf: &[u8]) -> Parsed {
     }
     let version = buf[12] >> 4;
     let command = buf[12] & 0x0f;
-    let family = buf[13] >> 4;
+    let (family, protocol) = (buf[13] >> 4, buf[13] & 0x0f);
     let payload = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
     if version != 2 {
         return Parsed::Invalid(Reason::V2VersionNumber);
@@ -188,7 +194,9 @@ fn parse_v2(buf: &[u8]) -> Parsed {
     }
     let body = &buf[FIXED..len];
     match command {
+        // The specification has a receiver ignore the family of a LOCAL header.
         0 => Parsed::Header { len, source: None },
+        1 if family > 3 || protocol > 2 => Parsed::Invalid(Reason::V2UnknownFamily),
         1 => match family {
             1 if body.len() >= 12 => {
                 let ip = Ipv4Addr::new(body[0], body[1], body[2], body[3]);
@@ -377,6 +385,15 @@ mod tests {
 
         let short_addresses = v2(1, 0x11, &[1, 2, 3, 4]);
         assert!(matches!(parse(&short_addresses), Parsed::Invalid(_)));
+
+        for family_proto in [0x41, 0xf1, 0x13, 0x1f] {
+            let mut unknown_family = v2_tcp4();
+            unknown_family[13] = family_proto;
+            assert_eq!(
+                parse(&unknown_family),
+                Parsed::Invalid(Reason::V2UnknownFamily)
+            );
+        }
 
         let mut oversized = v2_tcp4();
         oversized[14..16].copy_from_slice(&u16::MAX.to_be_bytes());

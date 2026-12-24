@@ -238,6 +238,7 @@ pub fn run(
     ready: impl FnOnce(),
     stop: impl Future<Output = ()>,
 ) -> Result<(), String> {
+    platform::ensure_ordinary_priority();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

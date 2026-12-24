@@ -73,6 +73,31 @@ pub fn owns_console() -> bool {
     false
 }
 
+/// Raises the program to ordinary priority when it was started below that,
+/// which is how Task Scheduler starts a task by default. Every packet between
+/// this machine and its clients waits for this program, so once another process
+/// kept the processors busy, one started that way lost most of its connections.
+/// A higher priority is left alone; it gained nothing over the ordinary one.
+#[cfg(windows)]
+pub fn ensure_ordinary_priority() {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+        NORMAL_PRIORITY_CLASS, SetPriorityClass,
+    };
+    unsafe {
+        let process = GetCurrentProcess();
+        if matches!(
+            GetPriorityClass(process),
+            BELOW_NORMAL_PRIORITY_CLASS | IDLE_PRIORITY_CLASS
+        ) {
+            SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ensure_ordinary_priority() {}
+
 /// Makes the console show UTF-8, which is what this program prints. In a
 /// window of its own it also turns QuickEdit off: with it on, one click in the
 /// window starts a selection, and Windows then shows no further line of output

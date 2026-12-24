@@ -9,14 +9,16 @@ win-mmproxy is a PROXY protocol gateway for Windows, written in Rust: it accepts
 ## Commands
 
 ```
-cargo test
-cargo clippy --all-targets
-cargo clippy --target x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --target x86_64-pc-windows-gnu -- -D warnings
+cargo build --locked --release --target x86_64-pc-windows-gnu
 ```
 
+- CI (`.github/workflows/ci.yml`) runs these same commands; change both together.
 - The Rust version is pinned in `mise.toml` and repeated as `rust-version` in `Cargo.toml`; change both together.
-- Code under `#[cfg(windows)]` — all of `src/divert.rs` and `src/service.rs`, and branches elsewhere — is not compiled on another system, so there the first two commands never see it. The third type-checks and lints it; only a run on Windows tests it.
+- Code under `#[cfg(windows)]` — all of `src/divert.rs` and `src/service.rs`, and branches elsewhere — is not compiled on another system, so there `cargo test` and the first `cargo clippy` never see it. The second `cargo clippy` type-checks and lints it; only a run on Windows tests it.
 - The release build needs the MinGW-w64 linker (`x86_64-w64-mingw32-gcc`) and writes `target/x86_64-pc-windows-gnu/release/win-mmproxy.exe`.
 
 ## Source map
@@ -49,5 +51,5 @@ cargo build --release --target x86_64-pc-windows-gnu
 - **The settings templates stay short:** one line per optional setting, its comment trailing on that line, the three languages changed together. They are the files a user edits; the README's Settings table is where a setting is explained. The `[[forward]]` block is written live, not commented out, with the example ports, and no comment tells the reader to edit it (maintainer's ruling, 2026-12-08): a sentence telling the user to change something reads wrong once they have changed it. What keeps an unedited template from starting is its empty `trusted_proxies`, which the test `templates_need_filling_in_and_then_work` in `src/config.rs` asserts.
 - **The repository describes only what is in it, never a release built from it** (maintainer's ruling, 2026-12-08). No tracked file — the README, this file, code, a comment — and no commit message explains or mentions what a release contains: how many zips it has, a settings file bundled with one, the proxy service such a file is prepared for. The README keeps one download link to the GitHub Releases page and says nothing of what is found there. Packaging scripts and bundled settings files are never committed, so no test or other tracked file may depend on them. Denpa Network, the project owner's proxy service, may be named in the README, and in a commit that touches it, only as the README's example — the Quick start example lists its three public line sources, and the README links its illustrated setup guide — never to describe a release.
 - **WinDivert is called through its DLL.** `src/divert.rs` declares the few functions it needs, following `include/windivert.h` of WinDivert 2.2.2, instead of depending on a third-party Rust binding: the one available on 2026-12-04 was one person's project, its latest release a beta. `WinDivert.dll` and `WinDivert64.sys` are not committed; they are WinDivert's own binaries, taken from its release (README, Requirements).
-- **Commits go straight to `main`, with no PR, until the repository has CI or reviewers** (maintainer's ruling, 2026-12-05): before then nothing checks a PR and nobody reviews it. Messages follow Conventional Commits.
+- **Commits go straight to `main`, with no PR.** CI checks them only after the push, so a red run is fixed at once. Messages follow Conventional Commits.
 - **A commit says what has not run on Windows.** Packet rewriting and the service can be verified only there, so a change to either states in its commit message that it is untested on Windows, until it has run there.

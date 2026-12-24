@@ -5,6 +5,8 @@ mod divert;
 // Only Windows has the firewall it reads; elsewhere the tests alone use it.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod firewall;
+#[cfg(test)]
+mod fuzz;
 mod log;
 mod nat;
 mod platform;

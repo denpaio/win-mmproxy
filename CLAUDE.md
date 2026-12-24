@@ -33,6 +33,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 - `src/cidr.rs` — networks in CIDR notation (`trusted_proxies`, `ipv6_fallback`) and the mapping of an IPv6 client to a fallback address.
 - `src/log.rs` — console and log-file output, written by a thread of its own so that a message never holds up a connection: a line that finds the queue full is dropped and counted. Also the macros that pick a message's language: `text!`, `say!` and, for a message a flood would repeat, `say_limited!`.
 - `src/platform.rs` — the program's folder, and what differs between Windows and the systems the tests run on: timestamps, the system language, console set-up, and the signals that stop the program.
+- `src/fuzz.rs` — tests only: generated input for the header parser, the NAT table, the settings file and the fallback addresses, the same on every run unless `FUZZ_SEED` changes it. `FUZZ_ROUNDS` sets each test's rounds, 20,000 by default; the settings test runs a tenth of them.
 - `build.rs` — embeds the manifest that makes Windows ask for administrator rights.
 
 ## Conventions

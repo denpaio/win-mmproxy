@@ -1,6 +1,6 @@
 # win-mmproxy
 
-> **Editing this file:** Consider the whole document before changing it — the right section, the right wording, the most essential form for every sentence. **Length limit: 200 lines** — trim or consolidate before adding.
+> **Editing this file:** Consider the whole document before changing it — the right section, the right wording, the most essential form for every sentence. **Length limit: 30,000 characters (`wc -m`)** — over it, first delete what is stale or derivable from the code, then move task-specific detail to a file read on demand; never abbreviate or join lines to fit.
 
 win-mmproxy is a PROXY protocol gateway for Windows, written in Rust: it accepts connections from trusted proxies, reads the PROXY protocol header (version 1 or 2) and relays each connection to a server on the same machine. WinDivert rewrites the relayed connection's packets so that the server sees the client's address as its peer, with no change to the server.
 

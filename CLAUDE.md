@@ -29,6 +29,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 - `src/nat.rs` — the table of relayed connections and the rewriting of their packets' addresses and checksums; it compiles on every system, so its tests run anywhere.
 - `src/divert.rs` — Windows only: loads `WinDivert.dll`, intercepts the packets and passes them on as `nat.rs` rewrote them.
 - `src/service.rs` — Windows only: running as a Windows service, installing and removing it.
+- `src/firewall.rs` — tells whether a Windows Firewall rule blocks this program, for `main.rs` to warn about; it never changes a rule. Reading the rules is Windows only; judging them compiles on every system, so its tests run anywhere.
 - `src/cidr.rs` — networks in CIDR notation (`trusted_proxies`, `ipv6_fallback`) and the mapping of an IPv6 client to a fallback address.
 - `src/log.rs` — console and log-file output, and the `text!` and `say!` macros that pick a message's language.
 - `src/platform.rs` — what differs between Windows and the systems the tests run on: the program's folder, timestamps, the system language, console set-up.
